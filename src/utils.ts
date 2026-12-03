@@ -208,29 +208,17 @@ export async function consume_rate_limit(
   }
 }
 
-export function search_keywords(text: string, query: string): boolean {
-  // split the query into words/phrases
-  const parts = preprocess_query(query).match(/"[^"]+"|\S+/g) || [];
-
-  // build regular expression patterns for words/phrases
+/** Compile literal excerpt terms once per search. Only a final unquoted star means prefix. */
+export function compile_search_keywords(query: string): (text: string) => boolean {
+  const parts = preprocess_query(query).match(/"[^"]+"|\S+/g) ?? [];
   const patterns = parts.map(part => {
-      if (part.startsWith('"') && part.endsWith('"')) {
-        // match exact phrase
-        return `(?=.*\\b${part.slice(1, -1)}\\b)`;
-      } else if (part.endsWith('*')) {
-        // match prefix (remove the '*' and don't require a word boundary at the end)
-        return `(?=.*\\b${part.slice(0, -1)})`;
-      } else {
-        // match individual keywords
-        return `(?=.*\\b${part}\\b)`;
-      }
+    const quoted = part.startsWith('"') && part.endsWith('"');
+    const prefix = !quoted && part.endsWith('*');
+    const word = quoted ? part.slice(1, -1) : prefix ? part.slice(0, -1) : part;
+    const literal = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|\\W)${literal}${prefix ? '' : '(?!\\w)'}`, 'i');
   });
-
-  // combine patterns into a single regular expression
-  const regex = new RegExp(patterns.join(''), 'is');
-
-  // return true if all keywords/phrases are found, false otherwise
-  return regex.test(text);
+  return text => patterns.every(pattern => pattern.test(text));
 }
 
 export function preprocess_query(query: string) {

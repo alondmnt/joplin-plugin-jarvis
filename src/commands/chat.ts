@@ -345,7 +345,7 @@ async function get_chat_prompt_and_notes(
     if (prompt.not_context.length > 0) {
       // remove from context
       for (const nc of prompt.not_context) {
-        note.body = note.body.replace(new RegExp(nc, 'g'), '');
+        if (nc) note.body = note.body.split(nc).join('');
       }
     }
     // LLM query decomposition (when enabled, skip if user set explicit context)

@@ -148,3 +148,14 @@ test('new and restored chat show remote images as links and save original Markdo
   await message({ type: 'savePanelChatToNote', history: [...history, { role: 'assistant', content: markdown }] });
   assert.ok(saved.body.includes(markdown));
 });
+
+test('excerpt matching preserves literal punctuation, whole words, phrases and prefixes', () => {
+  const { compile_search_keywords: match } = require('src/utils');
+  assert.ok(match('title:project "clinical study" treat* C++ [v2]')('Clinical study of treatments in C++ [v2].'));
+  assert.ok(match('tag:private')('any excerpt'));
+  assert.ok(match('A.B')('literal a.b'));
+  assert.equal(match('A.B')('a-b'), false);
+  assert.equal(match('cat')('catalogue'), false);
+  assert.equal(match('"two words"')('two other words'), false);
+  assert.ok(match('a---b')('a---b'));
+});
