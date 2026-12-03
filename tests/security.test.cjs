@@ -180,3 +180,22 @@ test('PubMed abstracts, PMC article text and HTML notes survive parser updates',
   assert.match(full.text, /Résumé of A & B/);
   assert.match(await htmlToText('<html><body><article><p>Plain note text.</p></article></body></html>'), /Plain note text/);
 });
+
+test('oversized chunked PMC responses cancel once and retain the abstract', async t => {
+  const { getPubmedFullText } = require('src/research/pubmed');
+  let cancelled = false;
+  let calls = 0;
+  const chunk = new Uint8Array(1024 * 1024);
+  t.mock.method(global, 'fetch', async () => {
+    calls++;
+    return new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(chunk); },
+      cancel() { cancelled = true; },
+    }));
+  });
+  const paper = await getPubmedFullText({ pmcid: 'PMC1', text: 'Original abstract' }, {});
+  assert.equal(paper.text, 'Original abstract');
+  assert.equal(paper.full_text_retrieved, false);
+  assert.equal(calls, 1);
+  assert.equal(cancelled, true);
+});
