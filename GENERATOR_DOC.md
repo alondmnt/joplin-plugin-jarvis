@@ -33,9 +33,11 @@ The file `/plugin.config.json` could also be useful if you intend to use [extern
 
 ## Building the plugin
 
-The plugin is built using Webpack, which creates the compiled code in `/dist`. A JPL archive will also be created at the root, which can use to distribute the plugin.
-
-To build the plugin, simply run `npm run dist`.
+For a clean build, run `nvm use 24` and `npm ci` in the project root.
+The committed lockfile fixes the dependency versions. The existing `prepare`
+script builds the main bundle and content scripts and creates the JPL in
+`publish/`. For subsequent source edits, run `npm run dist`.
+Run `node tests/run-regressions.cjs security.test.cjs` for the plugin regression tests.
 
 The project is setup to use TypeScript, although you can change the configuration to use plain JavaScript.
 
