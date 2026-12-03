@@ -7,6 +7,23 @@ import { clearObjectReferences } from './utils';
 
 const md = new MarkdownIt({ linkify: true, breaks: true });
 
+const renderInlineImage = md.renderer.rules.image;
+
+/** Only inline Joplin resources and embedded raster images can load while reading a reply. */
+md.renderer.rules.image = (tokens, index, options, env, renderer) => {
+  const token = tokens[index];
+  const src = token.attrGet('src') ?? '';
+  if (/^:\/[a-f0-9]{32}$/i.test(src) || /^data:image\/(?:png|jpeg|gif|webp);/i.test(src)) {
+    return renderInlineImage(tokens, index, options, env, renderer);
+  }
+
+  const label = md.utils.escapeHtml(renderer.renderInlineAsText(token.children ?? [], options, env) || 'Image');
+  const href = src.startsWith('//') ? 'https:' + src : src;
+  return /^https?:\/\//i.test(href)
+    ? `<a href="${md.utils.escapeHtml(href)}">${label}</a>`
+    : label;
+};
+
 type ChatPanelContext = {
   model_embed: TextEmbeddingModel;
   model_gen: TextGenerationModel;

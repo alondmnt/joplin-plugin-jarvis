@@ -123,3 +123,28 @@ test('dialog values and Related Notes render note content as literal text', asyn
   await update_panel('notes', [{ id: 'note', title: sample, embeddings: [] }], { notes_panel_user_style: '' });
   assert.equal(createDocument(html).querySelector('summary a').textContent, sample);
 });
+
+test('new and restored chat show remote images as links and save original Markdown', async () => {
+  const { initialize_chat_panel } = require('src/chatPanel');
+  const { createDocument } = require('@mixmark-io/domino');
+  let message;
+  let saved;
+  joplin.views.panels = { create: () => 'chat', addScript() {}, setHtml() {}, onMessage: (_, fn) => { message = fn; } };
+  joplin.workspace = { selectedNote: async () => ({ parent_id: 'folder' }) };
+  joplin.data.post = async (_, __, note) => { saved = note; return { id: 'saved', ...note }; };
+  const local = ':/' + 'a'.repeat(32);
+  const markdown = `![figure](//example.org/chart) ![attachment](${local})`;
+  await initialize_chat_panel(() => ({ settings: { chat_prefix: '', chat_suffix: '' },
+    model_gen: { model: true, chat: async () => markdown, clean_completion: value => value } }));
+  const history = [{ role: 'user', content: 'show figure' }];
+  const reply = await message({ type: 'chat', history, prompt: 'show figure' });
+  const restored = await message({ type: 'initPanel' });
+  for (const html of [reply.html, restored.history.at(-1).html]) {
+    const doc = createDocument(html);
+    assert.equal(doc.querySelectorAll('img').length, 1);
+    assert.equal(doc.querySelector('img').getAttribute('src'), local);
+    assert.equal(doc.querySelector('a').getAttribute('href'), 'https://example.org/chart');
+  }
+  await message({ type: 'savePanelChatToNote', history: [...history, { role: 'assistant', content: markdown }] });
+  assert.ok(saved.body.includes(markdown));
+});
