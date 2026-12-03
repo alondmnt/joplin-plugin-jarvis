@@ -159,3 +159,24 @@ test('excerpt matching preserves literal punctuation, whole words, phrases and p
   assert.equal(match('"two words"')('two other words'), false);
   assert.ok(match('a---b')('a---b'));
 });
+
+test('PubMed abstracts, PMC article text and HTML notes survive parser updates', async t => {
+  const { runPubmedQuery, getPubmedFullText } = require('src/research/pubmed');
+  const { htmlToText } = require('src/utils');
+  const abstract = '<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>1</PMID><Article>' +
+    '<ArticleTitle>Study</ArticleTitle><Abstract><AbstractText>Measure A &amp; B.</AbstractText></Abstract>' +
+    '</Article></MedlineCitation></PubmedArticle></PubmedArticleSet>';
+  const article = '<pmc-articleset><article><body><sec><title>Results</title><p>Résumé of A &amp; B.</p></sec></body></article></pmc-articleset>';
+  t.mock.method(global, 'fetch', async input => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('esearch.fcgi')) return Response.json({ esearchresult: { idlist: ['1'] } });
+    if (url.hostname === 'icite.od.nih.gov') return Response.json({ data: [] });
+    return new Response(url.searchParams.get('db') === 'pmc' ? article : abstract);
+  });
+  const [paper] = await runPubmedQuery('study', 1, {});
+  assert.match(paper.text, /Measure A & B/);
+  const full = await getPubmedFullText({ ...paper, pmcid: 'PMC1' }, {});
+  assert.equal(full.full_text_retrieved, true);
+  assert.match(full.text, /Résumé of A & B/);
+  assert.match(await htmlToText('<html><body><article><p>Plain note text.</p></article></body></html>'), /Plain note text/);
+});
