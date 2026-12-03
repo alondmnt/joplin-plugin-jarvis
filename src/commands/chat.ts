@@ -4,7 +4,7 @@ import { BlockEmbedding, NoteEmbedding, extract_blocks_links, extract_blocks_tex
 import { read_user_data_embeddings } from '../notes/userDataReader';
 import { update_panel } from '../ux/panel';
 import { get_settings, JarvisSettings, ref_notes_prefix, search_notes_cmd, user_notes_cmd, context_cmd, notcontext_cmd } from '../ux/settings';
-import { split_by_tokens, preprocess_query, clearApiResponse, clearObjectReferences, stripJarvisBlocks, neutralize_chat_fences } from '../utils';
+import { split_by_tokens, preprocess_query, clearObjectReferences, stripJarvisBlocks, neutralize_chat_fences } from '../utils';
 import { decompose_query } from '../notes/queryDecomposition';
 import { keyword_rerank } from '../notes/hybridSearch';
 import { get_note_filter } from '../notes/noteHelpers';
@@ -198,7 +198,7 @@ async function run_notes_chat_pipeline(
     return null;
   }
 
-  const [note_text, selected_embd] = await extract_blocks_text(nearest[0].embeddings, model_gen, model_gen.context_tokens, prompt.search);
+  const [note_text, selected_embd] = await extract_blocks_text(nearest[0].embeddings, model_gen, model_gen.context_tokens, prompt.search, prompt.notes);
   if (note_text === '') {
     return null;
   }
@@ -246,6 +246,16 @@ async function run_notes_chat_pipeline(
   };
 }
 
+/** Parsed directives. A defined note set restricts retrieval, even when empty. */
+interface NotesChatPrompt {
+  prompt: string;
+  search?: string;
+  notes?: Set<string>;
+  context: string;
+  not_context: string[];
+  last_user_prompt: string;
+}
+
 type ParsedData = { [key: string]: string };
 const cmd_block_pattern: RegExp = /```jarvis[\s\S]*?```/gm;
 
@@ -289,7 +299,7 @@ async function get_chat_prompt_and_notes(
   require_note: boolean = true,
   opts?: ModelCallOptions,
 ):
-    Promise<[{prompt: string, search: string, notes: Set<string>, context: string, not_context: string[], last_user_prompt: string}, NoteEmbedding[]]> {
+    Promise<[NotesChatPrompt, NoteEmbedding[]]> {
   // the panel collection chat ignores the editor's selected note entirely:
   // the stub keeps the query embedding free of the note's title and tags,
   // lets the open note appear in results, and drops its global jarvis
@@ -305,31 +315,20 @@ async function get_chat_prompt_and_notes(
     const source_prompt = typeof prompt_override === 'string' ? prompt_override : await get_chat_prompt(model_gen);
     const prompt = get_notes_prompt(source_prompt, note, model_gen);
 
-    const eligible = await get_note_filter();
-
-    // filter embeddings based on prompt
-    let sub_embeds: BlockEmbedding[] = [];
-    if (prompt.notes.size > 0) {
-      sub_embeds.push(...model_embed.embeddings.filter((embd) => prompt.notes.has(embd.id)));
-    }
+    // An absent directive permits a corpus search. An empty explicit scope has no candidates.
+    const allowedIds = prompt.notes;
     if (prompt.search) {
-      let search_res: any = null;
-      try {
-        search_res = await joplin.data.get(['search'], { query: prompt.search, field: ['id'] });
-        const search_ids = new Set(search_res.items.map((item) => item.id));
-        sub_embeds.push(...model_embed.embeddings.filter((embd) => search_ids.has(embd.id) && !prompt.notes.has(embd.id)));
-        clearApiResponse(search_res);
-      } catch (error) {
-        clearApiResponse(search_res);
-        throw error;
+      let page = 1;
+      while (true) {
+        const result = await joplin.data.get(['search'], { query: prompt.search, fields: ['id'], page, limit: 100 });
+        for (const item of result.items) allowedIds.add(item.id);
+        if (!result.has_more) break;
+        page++;
       }
     }
-    if (sub_embeds.length === 0) {
-      sub_embeds = model_embed.embeddings;
-    } else {
-      // rank notes by similarity but don't filter out any notes
-      settings.notes_min_similarity = 0;
-    }
+    if (allowedIds?.size === 0) return [prompt, []];
+    const eligible = await get_note_filter(allowedIds);
+    if (allowedIds) settings = { ...settings, notes_min_similarity: 0 };
 
     // get embeddings
     if (prompt.context && prompt.context.length > 0) {
@@ -352,7 +351,7 @@ async function get_chat_prompt_and_notes(
     // LLM query decomposition (when enabled, skip if user set explicit context)
     let nearest: NoteEmbedding[] = [];
     let decomposed = false;
-    if (settings.notes_decompose_query && !prompt.search && prompt.notes.size === 0 && !prompt.context) {
+    if (settings.notes_decompose_query && !allowedIds && !prompt.context) {
       const source = prompt.last_user_prompt || note.title || '';
       if (source.length > 0) {
         const decompose_start = Date.now();
@@ -381,7 +380,7 @@ async function get_chat_prompt_and_notes(
             log.info(`[Timing] sub-query embedding ${Date.now() - embed_start}ms (${sub_queries.length} queries)`);
           }
           const cache = corpusCaches.get(model_embed.id);
-          const scored = maxsim_search(query_embeddings, sub_embeds, cache, note.id, settings, eligible);
+          const scored = maxsim_search(query_embeddings, model_embed.embeddings, cache, note.id, settings, eligible);
 
           if (scored.length > 0) {
             const keywords = sub_queries
@@ -405,13 +404,13 @@ async function get_chat_prompt_and_notes(
 
     if (!decomposed) {
       // existing path: single find_nearest_notes + optional keyword merge
-      nearest = await find_nearest_notes(sub_embeds, note.id, note.markup_language, note.title, note.body, model_embed, settings, false, undefined, false, undefined, false, eligible);
+      nearest = await find_nearest_notes(model_embed.embeddings, note.id, note.markup_language, note.title, note.body, model_embed, settings, { return_grouped_notes: false, eligible });
       if (nearest.length === 0) {
         nearest.push({id: note.id, title: 'Chat context', embeddings: [], similarity: null});
       }
 
       // keyword merge (when enabled, without decomposition)
-      if (!prompt.search && prompt.notes.size === 0) {
+      if (!allowedIds) {
         const keyword_source = prompt.last_user_prompt || note.title || '';
         const keyword_query = preprocess_query(keyword_source).slice(0, 200).trim();
         if (keyword_query.length > 0) {
@@ -484,7 +483,7 @@ async function get_chat_prompt_and_notes(
 }
 
 function get_notes_prompt(prompt: string, note: any, model_gen: TextGenerationModel):
-    {prompt: string, search: string, notes: Set<string>, context: string, not_context: string[], last_user_prompt: string} {
+    NotesChatPrompt {
   // get global commands
   const commands = get_global_commands(note.body);
   note.body = stripJarvisBlocks(note.body);
@@ -520,7 +519,8 @@ function get_notes_prompt(prompt: string, note: any, model_gen: TextGenerationMo
     // get all note IDs (32 alphanumeric characters)
     note_ids = matches[matches.length - 1].match(/[a-zA-Z0-9]{32}/g);
   }
-  const notes = new Set(note_ids);
+  const hasScope = matches !== null || global_ids !== undefined || search !== undefined;
+  const notes = hasScope ? new Set(note_ids) : undefined;
 
   // (user input) parse lines that start with {context_cmd}, and strip them from the prompt
   let context = commands[context_cmd.slice(0, -1).toLocaleLowerCase()];  // last context string

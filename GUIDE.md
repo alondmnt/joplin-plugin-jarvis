@@ -258,3 +258,8 @@ When chatting with your notes, Jarvis will look for note excerpts that are seman
 |      `Search:` |   The following Joplin search query will<br>be used to search for related notes<br>(in addition to semantic search), and<br>search keywords must appear in the<br>selected context |                               No |                               Yes |
 |     `Context:` |   The following text will be the one<br>used to semantically search for related<br>notes instead of the entire note |                               No |                               Yes |
 | `Not Context:` | The following text will be excluded<br>from semantic search (e.g., it can be used<br>to define Jarvis' role), but the rest of the<br> conversation will still be used |                              Yes |                                No |
+
+When you supply `Notes:` or `Search:`, collection chat and its preview use
+only matching indexed notes. If both are present, their note IDs are combined
+and search keywords must still match the excerpt. If no eligible excerpts
+remain, Jarvis reports that no notes were found.

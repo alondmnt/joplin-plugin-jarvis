@@ -620,7 +620,7 @@ export async function find_notes(model: TextEmbeddingModel, panel: string, expli
   }
   if (!nearest) {
     try {
-      nearest = await find_nearest_notes(model.embeddings, note.id, note.markup_language, note.title, selected, model, settings, true, panel, false, undefined, true);
+      nearest = await find_nearest_notes(model.embeddings, note.id, note.markup_language, note.title, selected, model, settings, { panel, headless: true });
     } catch (error) {
       if (error instanceof ModelError) {
         await update_panel(panel, [], settings, null, error.message);

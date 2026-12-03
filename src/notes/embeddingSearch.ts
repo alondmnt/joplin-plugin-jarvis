@@ -158,11 +158,12 @@ async function validate_cache_quality_if_debug(
 }
 
 export async function find_nearest_notes(embeddings: BlockEmbedding[], current_id: string, markup_language: number, current_title: string, query: string,
-    model: TextEmbeddingModel, settings: JarvisSettings, return_grouped_notes: boolean=true, panel?: string, isUpdateInProgress: boolean=false, abortController?: AbortController,
-    headless: boolean=false, eligible?: (id: string) => boolean):
-    Promise<NoteEmbedding[]> {
-
-  eligible ??= await get_note_filter();
+    model: TextEmbeddingModel, settings: JarvisSettings, options: {
+      return_grouped_notes?: boolean; panel?: string; isUpdateInProgress?: boolean;
+      abortController?: AbortController; headless?: boolean; eligible?: (id: string) => boolean;
+    } = {}): Promise<NoteEmbedding[]> {
+  const { return_grouped_notes = true, panel, isUpdateInProgress, abortController, headless } = options;
+  const eligible = options.eligible ?? await get_note_filter();
   let searchStartTime = 0;  // Will be set right before cache search starts
   let combinedEmbeddings = embeddings;
 

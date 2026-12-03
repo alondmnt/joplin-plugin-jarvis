@@ -147,7 +147,7 @@ export async function search_by_query(
 ): Promise<NoteEmbedding[]> {
   const flat = await find_nearest_notes(
     model.embeddings, excludeId, 1, '', query,
-    model, settings, false, panel, isUpdateInProgress ?? false,
+    model, settings, { return_grouped_notes: false, panel, isUpdateInProgress },
   );
   if (flat.length === 0 || flat[0].embeddings.length === 0) { return flat; }
 

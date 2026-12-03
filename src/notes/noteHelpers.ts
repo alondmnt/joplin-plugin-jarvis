@@ -46,9 +46,9 @@ export async function get_excluded_note_ids_by_tags(): Promise<Set<string>> {
 }
 
 /** Resolve candidate eligibility once per search, including searches on a warm index. */
-export async function get_note_filter(): Promise<(id: string) => boolean> {
+export async function get_note_filter(allowedIds?: ReadonlySet<string>): Promise<(id: string) => boolean> {
   const excluded = await get_excluded_note_ids_by_tags();
-  return id => !excluded.has(id);
+  return id => !excluded.has(id) && (!allowedIds || allowedIds.has(id));
 }
 
 /**
