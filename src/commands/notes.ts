@@ -11,7 +11,7 @@ import type { JarvisSettings } from '../ux/settings';
 import { getModelStats } from '../notes/modelStats';
 import { checkCapacityWarning, SimpleCorpusCache } from '../notes/embeddingCache';
 import { read_model_metadata } from '../notes/catalogMetadataStore';
-import { should_exclude_note } from '../notes/noteHelpers';
+import { get_excluded_note_ids_by_tags, should_exclude_note } from '../notes/noteHelpers';
 import { RELEASE_NOTES } from '../ux/release';
 
 /** Last sweep failure message; shown in related notes panel until next successful sweep. */
@@ -592,11 +592,9 @@ export async function find_notes(model: TextEmbeddingModel, panel: string, expli
   // Skip search for excluded notes on automatic triggers (respect user's exclusion intent).
   // Explicit triggers (e.g., toggle panel command) bypass this check.
   if (!explicit) {
-    const tagsResponse = await joplin.data.get(['notes', note.id, 'tags'], { fields: ['title'] });
-    const noteTags = tagsResponse.items?.map((t: any) => t.title) || [];
-    clearApiResponse(tagsResponse);
-    const exclusionResult = should_exclude_note(note, noteTags, settings,
-      { checkDeleted: true, checkTags: true });
+    const excludedByTag = await get_excluded_note_ids_by_tags();
+    const exclusionResult = should_exclude_note(note, null, settings,
+      { checkDeleted: true, excludedByTag });
     if (exclusionResult.excluded) {
       await update_panel(panel, [], settings, null,
         "Note excluded. Run 'Find related notes' to search anyway.");

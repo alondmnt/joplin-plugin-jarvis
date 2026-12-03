@@ -7,6 +7,7 @@ import { get_settings, JarvisSettings, ref_notes_prefix, search_notes_cmd, user_
 import { split_by_tokens, preprocess_query, clearApiResponse, clearObjectReferences, stripJarvisBlocks, neutralize_chat_fences } from '../utils';
 import { decompose_query } from '../notes/queryDecomposition';
 import { keyword_rerank } from '../notes/hybridSearch';
+import { get_note_filter } from '../notes/noteHelpers';
 import { maxsim_search } from '../notes/searchOrchestration';
 import { getLogger } from '../utils/logger';
 
@@ -304,6 +305,8 @@ async function get_chat_prompt_and_notes(
     const source_prompt = typeof prompt_override === 'string' ? prompt_override : await get_chat_prompt(model_gen);
     const prompt = get_notes_prompt(source_prompt, note, model_gen);
 
+    const eligible = await get_note_filter();
+
     // filter embeddings based on prompt
     let sub_embeds: BlockEmbedding[] = [];
     if (prompt.notes.size > 0) {
@@ -378,7 +381,7 @@ async function get_chat_prompt_and_notes(
             log.info(`[Timing] sub-query embedding ${Date.now() - embed_start}ms (${sub_queries.length} queries)`);
           }
           const cache = corpusCaches.get(model_embed.id);
-          const scored = maxsim_search(query_embeddings, sub_embeds, cache, note.id, settings);
+          const scored = maxsim_search(query_embeddings, sub_embeds, cache, note.id, settings, eligible);
 
           if (scored.length > 0) {
             const keywords = sub_queries
@@ -402,7 +405,7 @@ async function get_chat_prompt_and_notes(
 
     if (!decomposed) {
       // existing path: single find_nearest_notes + optional keyword merge
-      nearest = await find_nearest_notes(sub_embeds, note.id, note.markup_language, note.title, note.body, model_embed, settings, false);
+      nearest = await find_nearest_notes(sub_embeds, note.id, note.markup_language, note.title, note.body, model_embed, settings, false, undefined, false, undefined, false, eligible);
       if (nearest.length === 0) {
         nearest.push({id: note.id, title: 'Chat context', embeddings: [], similarity: null});
       }

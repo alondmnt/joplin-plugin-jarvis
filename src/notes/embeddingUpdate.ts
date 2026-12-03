@@ -15,7 +15,7 @@ import { getLogger } from '../utils/logger';
 import { UserDataEmbStore, EmbeddingSettings } from './userDataStore';
 import { prepare_user_data_embeddings } from './userDataIndexer';
 import { extract_embedding_settings_for_validation, settings_equal } from './validator';
-import { append_ocr_text_to_body, should_exclude_note, get_excluded_note_ids_by_tags, clear_excluded_note_ids_cache } from './noteHelpers';
+import { append_ocr_text_to_body, should_exclude_note, get_excluded_note_ids_by_tags } from './noteHelpers';
 import type { BlockEmbedding } from './embeddings';
 import { calc_note_embeddings, calc_hash, userDataStore, preprocess_note_for_hashing } from './embeddings';
 import { delete_note_and_embeddings, insert_note_embeddings } from './db';
@@ -162,7 +162,7 @@ async function update_note(note: any,
     if (settings.notes_debug_mode) {
       log.debug(`Late exclusion (safety check): note ${note.id} - reason: ${exclusionResult.reason}`);
     }
-    delete_note_and_embeddings(model.db, note.id);
+    await delete_note_and_embeddings(model.db, note.id);
 
     if (settings.notes_db_in_user_data) {
       // Only delete userData for tag/conflict exclusions, not folder exclusions.
@@ -611,8 +611,6 @@ export async function update_embeddings(
   }
   clearObjectReferences(successfulNotes);
 
-  // Clear excluded note IDs cache after batch
-  clear_excluded_note_ids_cache();
 
   return { settingsMismatches, totalRows, dim, processedCount, failedNotes: skippedNotes };
 }

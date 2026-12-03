@@ -364,7 +364,7 @@ export class SimpleCorpusCache {
    * Pure in-memory search (10-50ms).
    * Uses TopKHeap for efficient O(n log k) ranking.
    */
-  search(query: QuantizedVector, k: number, minScore: number): BlockEmbedding[] {
+  search(query: QuantizedVector, k: number, minScore: number, eligible?: (id: string) => boolean): BlockEmbedding[] {
     if (!this.isBuilt()) {
       log.warn('[Cache] Search called on unbuilt cache');
       return [];
@@ -376,6 +376,7 @@ export class SimpleCorpusCache {
     let nanCount = 0;
     for (let i = 0; i < this.blocks.length; i++) {
       const block = this.blocks[i];
+      if (eligible && !eligible(block.noteId)) continue;
       const rowView = {
         values: this.q8Buffer!.subarray(block.qOffset, block.qOffset + this.dim),
         scale: 0, // Unused - cosine similarity is scale-invariant

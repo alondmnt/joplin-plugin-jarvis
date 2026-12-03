@@ -492,3 +492,8 @@ Known sources of hash instability (can trigger unnecessary re-embedding):
 - **Jarvis annotation changes**: stripped before hashing, but format changes could affect the stripped result
 
 The hash does NOT include: title, tags, settings, model info, epochs, or any Joplin system fields.
+
+Each indexing batch resolves both exclusion tags by title and reads every page of
+their note membership before embedding. A failed lookup aborts the batch and
+leaves the sweep timestamp available for retry. Searches resolve exclusions
+again so a newly tagged note is filtered even if its vectors are still cached.

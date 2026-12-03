@@ -15,7 +15,7 @@ import { update_progress_bar } from '../ux/panel';
 import { quantize_vector_to_q8, cosine_similarity_q8 } from './q8';
 import { TopKHeap } from './topK';
 import { SimpleCorpusCache } from './embeddingCache';
-import { get_excluded_note_ids_by_tags, should_exclude_note } from './noteHelpers';
+import { get_note_filter, get_excluded_note_ids_by_tags, should_exclude_note } from './noteHelpers';
 import { calc_mean_embedding, calc_mean_embedding_float32, calc_links_embedding, calc_similarity } from './embeddingHelpers';
 import { ensure_model_error, promptEmbeddingError, MAX_EMBEDDING_RETRIES } from './embeddingUpdate';
 import type { BlockEmbedding, NoteEmbedding } from './embeddings';
@@ -159,9 +159,10 @@ async function validate_cache_quality_if_debug(
 
 export async function find_nearest_notes(embeddings: BlockEmbedding[], current_id: string, markup_language: number, current_title: string, query: string,
     model: TextEmbeddingModel, settings: JarvisSettings, return_grouped_notes: boolean=true, panel?: string, isUpdateInProgress: boolean=false, abortController?: AbortController,
-    headless: boolean=false):
+    headless: boolean=false, eligible?: (id: string) => boolean):
     Promise<NoteEmbedding[]> {
 
+  eligible ??= await get_note_filter();
   let searchStartTime = 0;  // Will be set right before cache search starts
   let combinedEmbeddings = embeddings;
 
@@ -340,7 +341,7 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
       const effectiveCapacity = return_grouped_notes ? heapCapacity : heapCapacity * 4;
       const queryQ8 = quantize_vector_to_q8(rep_embedding);
       const cacheSearchStart = Date.now();
-      const userBlocks = cache.search(queryQ8, effectiveCapacity, settings.notes_min_similarity);
+      const userBlocks = cache.search(queryQ8, effectiveCapacity, settings.notes_min_similarity, eligible);
       const cacheSearchMs = Date.now() - cacheSearchStart;
 
       if (settings.notes_debug_mode) {
@@ -379,6 +380,8 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
       // Skip to final processing
     }
   }
+
+  combinedEmbeddings = combinedEmbeddings.filter(block => eligible(block.id));
 
   // include links in the representation of the query using the updated candidate pool
   if (settings.notes_include_links) {
