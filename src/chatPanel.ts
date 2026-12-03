@@ -9,6 +9,18 @@ const md = new MarkdownIt({ linkify: true, breaks: true });
 
 const renderInlineImage = md.renderer.rules.image;
 
+// A linked image already has a click target. Keep its label inside that link.
+md.core.ruler.after('inline', 'mark_linked_images', state => {
+  for (const block of state.tokens) {
+    let inLink = false;
+    for (const token of block.children ?? []) {
+      if (token.type === 'link_open') inLink = true;
+      if (token.type === 'link_close') inLink = false;
+      if (inLink && token.type === 'image') token.meta = { ...token.meta, inLink };
+    }
+  }
+});
+
 /** Only inline Joplin resources and embedded raster images can load while reading a reply. */
 md.renderer.rules.image = (tokens, index, options, env, renderer) => {
   const token = tokens[index];
@@ -18,6 +30,7 @@ md.renderer.rules.image = (tokens, index, options, env, renderer) => {
   }
 
   const label = md.utils.escapeHtml(renderer.renderInlineAsText(token.children ?? [], options, env) || 'Image');
+  if (token.meta?.inLink) return label;
   const href = src.startsWith('//') ? 'https:' + src : src;
   return /^https?:\/\//i.test(href)
     ? `<a href="${md.utils.escapeHtml(href)}">${label}</a>`

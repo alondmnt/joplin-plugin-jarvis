@@ -133,7 +133,7 @@ test('new and restored chat show remote images as links and save original Markdo
   joplin.workspace = { selectedNote: async () => ({ parent_id: 'folder' }) };
   joplin.data.post = async (_, __, note) => { saved = note; return { id: 'saved', ...note }; };
   const local = ':/' + 'a'.repeat(32);
-  const markdown = `![figure](//example.org/chart) ![attachment](${local})`;
+  const markdown = `![figure](//example.org/chart) ![attachment](${local}) [*![linked figure](https://example.org/thumbnail)*](https://example.org/article)`;
   await initialize_chat_panel(() => ({ settings: { chat_prefix: '', chat_suffix: '' },
     model_gen: { model: true, chat: async () => markdown, clean_completion: value => value } }));
   const history = [{ role: 'user', content: 'show figure' }];
@@ -143,7 +143,8 @@ test('new and restored chat show remote images as links and save original Markdo
     const doc = createDocument(html);
     assert.equal(doc.querySelectorAll('img').length, 1);
     assert.equal(doc.querySelector('img').getAttribute('src'), local);
-    assert.equal(doc.querySelector('a').getAttribute('href'), 'https://example.org/chart');
+    const links = Array.from(doc.querySelectorAll('a'), link => [link.getAttribute('href'), link.textContent]);
+    assert.deepEqual(links, [['https://example.org/chart', 'figure'], ['https://example.org/article', 'linked figure']]);
   }
   await message({ type: 'savePanelChatToNote', history: [...history, { role: 'assistant', content: markdown }] });
   assert.ok(saved.body.includes(markdown));
