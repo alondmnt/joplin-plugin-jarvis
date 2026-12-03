@@ -1,3 +1,4 @@
+import { escapeHtml } from '../ux/html';
 import joplin from 'api';
 import { DialogResult } from 'api/types';
 import { TextGenerationModel } from '../models/models';
@@ -53,7 +54,8 @@ await joplin.views.dialogs.setHtml(dialogHandle, `
   <form name="ask">
     <h3>Research with Jarvis</h3>
     <div>
-      <textarea id="research_prompt" name="prompt">${defaultPrompt}</textarea>
+      <textarea id="research_prompt" name="prompt">
+${escapeHtml(defaultPrompt)}</textarea>
     </div>
     <div>
       <label for="n_papers">Paper space</label>

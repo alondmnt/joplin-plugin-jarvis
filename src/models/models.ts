@@ -1,3 +1,4 @@
+import { escapeHtml } from '../ux/html';
 import joplin from 'api';
 let nodeFs: typeof import('fs') | null = null;
 function requireNodeFs(): typeof import('fs') {
@@ -1417,9 +1418,9 @@ export class TextGenerationModel {
       <div class="jarvis-preview-wrap">
       ${chat_entries.map((entry) => {
         return `
-          <div class="jarvis-preview-row ${entry.role}">
-            <span class="jarvis-preview-role">${entry.role}</span>
-            ${entry.content.replace(/\n/g, '<br>')}
+          <div class="jarvis-preview-row ${escapeHtml(entry.role)}">
+            <span class="jarvis-preview-role">${escapeHtml(entry.role)}</span>
+            ${escapeHtml(entry.content).replace(/\n/g, '<br>')}
           </div>
         `;
       }).join('')}

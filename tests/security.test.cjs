@@ -102,3 +102,24 @@ test('collection chat scopes its actual provider request and restores the normal
   }
   corpusCaches.delete(model.id);
 });
+
+test('dialog values and Related Notes render note content as literal text', async () => {
+  const { createDocument } = require('@mixmark-io/domino');
+  const { get_completion_params } = require('src/commands/ask');
+  const { update_panel } = require('src/ux/panel');
+  const { parse_dropdown_json } = require('src/ux/settings');
+  const sample = 'A & B "</textarea>" <strong>draft</strong>';
+  let html;
+  joplin.commands = { execute: async () => sample };
+  joplin.views.dialogs = { setHtml: async (_, value) => { html = value; }, addScript() {}, setButtons() {},
+    setFitToContent() {}, open: async () => ({ id: 'cancel' }) };
+  const options = parse_dropdown_json({ [sample]: sample }, sample);
+  await get_completion_params('ask', { instruction: options });
+  const dialog = createDocument(html);
+  assert.equal(dialog.querySelector('textarea').value, sample);
+  assert.equal(dialog.querySelector('option').value, sample);
+  assert.equal(dialog.querySelector('option').textContent, sample);
+  joplin.views.panels = { setHtml: async (_, value) => { html = value; } };
+  await update_panel('notes', [{ id: 'note', title: sample, embeddings: [] }], { notes_panel_user_style: '' });
+  assert.equal(createDocument(html).querySelector('summary a').textContent, sample);
+});
