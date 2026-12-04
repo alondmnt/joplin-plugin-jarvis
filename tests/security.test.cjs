@@ -2,17 +2,18 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 global.joplin = { data: { userDataGet: async () => undefined }, views: { dialogs: { create: () => 'preview' } } };
-const { get_note_filter } = require('src/notes/noteHelpers');
+const { get_note_filter, should_exclude_note } = require('src/notes/noteHelpers');
 const { SimpleCorpusCache } = require('src/notes/embeddingCache');
 const { maxsim_search } = require('src/notes/searchOrchestration');
 
 test('a later tag membership page protects previously indexed notes in both search paths', async () => {
+  assert.equal(should_exclude_note({}, ['Exclude.From.Jarvis']).reason, 'tag');
   let tagged = false;
   let fail = false;
   joplin.data.get = async (route, options) => {
     if (route[0] === 'search') {
       assert.equal(options.type, 'tag');
-      return { items: options.query === 'jarvis-exclude' ? [{ id: 'tag', title: options.query }] : [] };
+      return { items: options.query === 'jarvis-exclude' ? [{ id: 'tag', title: 'Jarvis-Exclude' }] : [] };
     }
     assert.deepEqual(route, ['tags', 'tag', 'notes']);
     if (options.page === 1) return { items: [], has_more: true };

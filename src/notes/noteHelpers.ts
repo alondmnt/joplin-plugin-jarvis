@@ -8,6 +8,7 @@ import { getLogger } from '../utils/logger';
 import type { JarvisSettings } from '../ux/settings';
 
 const log = getLogger();
+const exclusionTags = ['jarvis-exclude', 'exclude.from.jarvis'];
 const ocrMergedFlag = Symbol('ocrTextMerged');
 
 /**
@@ -29,10 +30,10 @@ export async function get_note_tags(noteId: string): Promise<string[]> {
 /** Read one complete exclusion snapshot. A failed page rejects the entire lookup. */
 export async function get_excluded_note_ids_by_tags(): Promise<Set<string>> {
   const excludedIds = new Set<string>();
-  for (const title of ['jarvis-exclude', 'exclude.from.jarvis']) {
+  for (const title of exclusionTags) {
     const tags = await joplin.data.get(['search'], { type: 'tag', query: title, fields: ['id', 'title'] });
     for (const tag of tags.items) {
-      if (tag.title !== title) continue;
+      if (tag.title.toLowerCase() !== title) continue;
       let page = 1;
       while (true) {
         const notes = await joplin.data.get(['tags', tag.id, 'notes'], { fields: ['id'], page, limit: 100 });
@@ -148,7 +149,7 @@ export function should_exclude_note(
     }
 
     // Fall back to checking tags array (for compatibility with other flows)
-    if (tags.includes('jarvis-exclude') || tags.includes('exclude.from.jarvis')) {
+    if (tags.some(title => exclusionTags.includes(title.toLowerCase()))) {
       return { excluded: true, reason: 'tag' };
     }
   }
