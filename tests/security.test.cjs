@@ -103,7 +103,7 @@ test('indexing stops on a failed exclusion lookup and skips the tagged body on r
   assert.deepEqual(model.embeddings.map(block => block.id), ['public']);
 });
 
-test('collection chat scopes its actual provider request and restores the normal threshold on the next turn', async () => {
+test('collection chat scopes its actual provider request and restores the normal threshold on the next turn', async t => {
   const { chat_with_notes_panel } = require('src/commands/chat');
   const ids = ['a', 'b', 'c'].map(c => c.repeat(32));
   const bodies = ['selected excerpt', 'unrelated excerpt', 'excluded excerpt'];
@@ -114,9 +114,12 @@ test('collection chat scopes its actual provider request and restores the normal
   }));
   joplin.data.get = async ([route, id, field], options) => {
     if (route === 'search' && options.type === 'tag') return { items: [{ id: 'tag', title: options.query }] };
+    if (route === 'search' && options.type === 'note') return { items: [] };
     if (route === 'tags') return { items: [{ id: ids[2] }] };
     if (route === 'search') return options.page === 1 ? { items: [], has_more: true } : { items: [{ id: ids[0] }] };
+    if (route === 'notes' && !id) return { items: ids.map(id => ({ id })), has_more: false };
     if (field) return { items: [] };
+    if (!ids.includes(id)) throw new Error('Note not found');
     return { id, title: id, body: bodies[ids.indexOf(id)], markup_language: 1 };
   };
   const model = { model: true, embeddings: blocks, max_block_size: 100, count_tokens: () => 1,
@@ -126,18 +129,23 @@ test('collection chat scopes its actual provider request and restores the normal
   const settings = { notes_context_history: 1, notes_min_similarity: 0.8, notes_min_length: 1,
     notes_keyword_weight: 0, notes_max_hits: 1, chat_suffix: '', chat_prefix: '' };
   const run = prompt => chat_with_notes_panel(prompt, [{ role: 'user', content: prompt }], model, gen, settings);
-  const { corpusCaches } = require('src/notes/embeddings');
-  const cache = new SimpleCorpusCache();
-  cache.dim = 2;
-  cache._builtViaEnsureBuilt = true;
-  cache.q8Buffer = new Int8Array([13, 126, 127, 0, 127, 0]);
-  cache.blocks = blocks.map((b, i) => ({ noteId: b.id, title: b.title, qOffset: 2 * i,
-    lineNumber: 0, headingLevel: 0, bodyStart: 0, bodyLength: b.length }));
+  const { corpusCaches, userDataStore } = require('src/notes/embeddings');
+  const { build_shards } = require('src/notes/shards');
+  const { quantize_per_row } = require('src/notes/q8');
   model.id = 'fixture';
-  corpusCaches.set(model.id, cache);
+  t.after(() => corpusCaches.delete(model.id));
+  t.mock.method(userDataStore, 'getMeta', async id => ids.includes(id)
+    ? { models: { fixture: { epoch: 1, dim: 2 } } } : null);
+  t.mock.method(userDataStore, 'getShard', async id => {
+    const block = blocks.find(b => b.id === id);
+    return build_shards({ epoch: 1, quantized: quantize_per_row([block.embedding]), meta: [
+      { title: block.title, lineNumber: 0, headingLevel: 0, bodyStart: 0, bodyLength: block.length },
+    ] })[0];
+  });
   for (const inUserData of [false, true]) {
     settings.notes_db_in_user_data = inUserData;
     model.embeddings = inUserData ? [] : blocks;
+    assert.equal(corpusCaches.has(model.id), false);
     sent.length = 0;
     await run('Notes: invalid');
     assert.equal(sent.length, 0);
@@ -145,11 +153,11 @@ test('collection chat scopes its actual provider request and restores the normal
     assert.match(sent[0], /selected excerpt/);
     assert.doesNotMatch(sent[0], /unrelated excerpt|excluded excerpt/);
     assert.equal(settings.notes_min_similarity, 0.8);
+    if (inUserData) assert.equal(corpusCaches.get(model.id).isFullyBuilt(), true);
     await run('question');
     assert.match(sent[1], /unrelated excerpt/);
     assert.doesNotMatch(sent[1], /selected excerpt|excluded excerpt/);
   }
-  corpusCaches.delete(model.id);
 });
 
 test('editor preview scopes a long turn before trimming model input', async () => {
