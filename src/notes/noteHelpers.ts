@@ -27,16 +27,20 @@ export async function get_note_tags(noteId: string): Promise<string[]> {
   }
 }
 
+/** Resolve exact tag IDs using Joplin's case-insensitive tag names. */
+export async function find_tag_ids(title: string): Promise<string[]> {
+  const result = await joplin.data.get(['search'], { type: 'tag', query: title, fields: ['id', 'title'] });
+  return result.items.filter(tag => tag.title.toLowerCase() === title.toLowerCase()).map(tag => tag.id);
+}
+
 /** Read one complete exclusion snapshot. A failed page rejects the entire lookup. */
 export async function get_excluded_note_ids_by_tags(): Promise<Set<string>> {
   const excludedIds = new Set<string>();
   for (const title of exclusionTags) {
-    const tags = await joplin.data.get(['search'], { type: 'tag', query: title, fields: ['id', 'title'] });
-    for (const tag of tags.items) {
-      if (tag.title.toLowerCase() !== title) continue;
+    for (const tagId of await find_tag_ids(title)) {
       let page = 1;
       while (true) {
-        const notes = await joplin.data.get(['tags', tag.id, 'notes'], { fields: ['id'], page, limit: 100 });
+        const notes = await joplin.data.get(['tags', tagId, 'notes'], { fields: ['id'], page, limit: 100 });
         for (const note of notes.items) excludedIds.add(note.id);
         if (!notes.has_more) break;
         page++;

@@ -1,5 +1,6 @@
 import joplin from 'api';
 import { ModelType } from 'api/types';
+import { find_tag_ids } from './noteHelpers';
 import { getLogger } from '../utils/logger';
 import { delete_model_metadata, write_model_metadata, CatalogModelMetadata } from './catalogMetadataStore';
 import { clearApiResponse, clearObjectReferences } from '../utils';
@@ -13,13 +14,6 @@ const CATALOG_NOTE_TITLE = 'Jarvis Database Catalog';
 const CATALOG_TAG = 'jarvis-database';
 const REGISTRY_KEY = 'jarvis/v1/registry/models';
 const EXCLUDE_TAG = 'jarvis-exclude';
-
-type TagCacheEntry = {
-  id: string | null;
-  inflight: Promise<string> | null;
-};
-
-const tag_cache = new Map<string, TagCacheEntry>();
 
 // Prevent concurrent duplicate creations
 let inFlightCatalogCreation: Promise<string> | null = null;
@@ -93,19 +87,12 @@ async function ensure_note_tag(noteId: string): Promise<void> {
   try {
     const existing = await joplin.data.get(['notes', noteId, 'tags'], { fields: ['title'], limit: 100 });
     try {
-      const titles = (existing?.items ?? [])
-        .map((t: any) => (typeof t?.title === 'string' ? t.title : null))
-        .filter((t: string | null): t is string => !!t);
-      const already_has_required_tags = titles.includes(CATALOG_TAG) && titles.includes(EXCLUDE_TAG);
-      if (already_has_required_tags) {
-        return;
+      const attached = new Set(existing.items.map(tag => tag.title.toLowerCase()));
+      for (const title of [CATALOG_TAG, EXCLUDE_TAG]) {
+        if (attached.has(title)) continue;
+        const id = await ensure_tag_id(title);
+        await joplin.data.post(['tags', id, 'notes'], null, { id: noteId });
       }
-
-      await ensure_tag_id(CATALOG_TAG);
-      await ensure_tag_id(EXCLUDE_TAG);
-
-      const next = Array.from(new Set([...titles, CATALOG_TAG, EXCLUDE_TAG]));
-      await joplin.data.put(['notes', noteId], null, { tags: next.join(', ') });
     } finally {
       clearApiResponse(existing);
     }
@@ -554,50 +541,15 @@ async function update_catalog_body(catalogNoteId: string, registry: ModelRegistr
  * Resolve the provided tag identifier, creating it lazily when missing.
  */
 async function ensure_tag_id(tag_title: string): Promise<string> {
-  let cache_entry = tag_cache.get(tag_title);
-  if (!cache_entry) {
-    cache_entry = { id: null, inflight: null };
-    tag_cache.set(tag_title, cache_entry);
-  }
-  const entry = cache_entry;
-  if (entry.id) {
-    return entry.id;
-  }
-  if (entry.inflight) {
-    return entry.inflight;
-  }
-  entry.inflight = (async () => {
-    try {
-      const tag_search = await joplin.data.get(['tags'], { query: tag_title, fields: ['id', 'title'] });
-      const existing = tag_search.items?.find((t: any) => t.title === tag_title);
-      if (existing?.id) {
-        entry.id = existing.id;
-        return existing.id;
-      }
-    } catch (error) {
-      log.warn('Failed to query tag', { tag: tag_title, error });
-    }
-    try {
-      const created = await joplin.data.post(['tags'], null, { title: tag_title });
-      entry.id = created.id;
-      return created.id;
-    } catch (error) {
-      log.warn('Failed to create tag; retrying lookup', { tag: tag_title, error });
-      const verify_search = await joplin.data.get(['tags'], { query: tag_title, fields: ['id', 'title'] });
-      const fallback = verify_search.items?.find((t: any) => t.title === tag_title)?.id;
-      if (fallback) {
-        entry.id = fallback;
-        return fallback;
-      }
-      throw error;
-    }
-  })();
+  const [existing] = await find_tag_ids(tag_title);
+  if (existing) return existing;
   try {
-    const id = await entry.inflight;
-    entry.inflight = null;
-    return id;
+    const created = await joplin.data.post(['tags'], null, { title: tag_title });
+    return created.id;
   } catch (error) {
-    entry.inflight = null;
+    // Another client may have created the same tag between lookup and creation.
+    const [concurrent] = await find_tag_ids(tag_title);
+    if (concurrent) return concurrent;
     throw error;
   }
 }

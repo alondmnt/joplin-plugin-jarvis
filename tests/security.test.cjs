@@ -39,6 +39,21 @@ test('a later tag membership page protects previously indexed notes in both sear
   assert.deepEqual(cache.search({ values: new Int8Array([127, 0]) }, 1, 0, eligible).map(b => b.id), ['public']);
 });
 
+test('catalog attaches an existing mixed-case exclusion tag by ID', async t => {
+  const { ensure_catalog_note } = require('src/notes/catalog');
+  const attached = [];
+  const original = joplin.data;
+  t.after(() => { joplin.data = original; });
+  joplin.data = { ...original, get: async ([route, , field], options) => {
+    if (field === 'tags') return { items: [{ title: 'Jarvis-Database' }] };
+    if (route === 'search' && options.type === 'tag') return { items: [{ id: 'tag-id', title: 'Jarvis-Exclude' }] };
+    if (route === 'search') return { items: [{ id: 'catalog', title: 'Jarvis Database Catalog' }] };
+    return { id: 'catalog' };
+  }, post: async (path, _, data) => { attached.push([path, data]); } };
+  assert.equal(await ensure_catalog_note(), 'catalog');
+  assert.deepEqual(attached, [[['tags', 'tag-id', 'notes'], { id: 'catalog' }]]);
+});
+
 test('automatic related-note selection reads one exclusion snapshot per operation', async () => {
   const { find_notes } = require('src/commands/notes');
   const tagQueries = [];
