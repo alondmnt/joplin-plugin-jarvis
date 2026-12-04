@@ -146,13 +146,13 @@ test('editor preview scopes a long turn before trimming model input', async () =
   const model = { model: true, max_block_size: 100, count_tokens: () => 1, embed: async () => vector,
     embeddings: Object.entries(bodies).map(([id, body]) => ({ id, title: id, line: 0, body_idx: 0,
       length: body.length, embedding: vector })) };
-  let text, sent;
+  let text, sent, panelHtml;
   const gen = { _parse_chat: TextGenerationModel.prototype._parse_chat, base_chat: [],
     user_prefix: 'User:', model_prefix: 'Assistant:', memory_tokens: 128, context_tokens: 1000,
     count_tokens: value => value.length, chat: async value => { sent = value; return ''; } };
   joplin.commands = { execute: async (_, command) => command.name === 'getRange' ? text : { line: 2, ch: 80 } };
   joplin.workspace = { selectedNote: async () => ({ id: 'editor', title: 'Chat', body: text }) };
-  joplin.views.panels = { setHtml() {} };
+  joplin.views.panels = { setHtml: (_, html) => { panelHtml = html; } };
   joplin.settings = { values: async () => ({ notes_exclude_folders: '', chat_prefix: '', chat_suffix: '',
     notes_context_history: 1, notes_keyword_weight: 0, notes_min_similarity: 0, notes_min_length: 1 }) };
   joplin.data.get = async ([route, id, field], options) => {
@@ -168,6 +168,13 @@ test('editor preview scopes a long turn before trimming model input', async () =
     assert.match(sent, /final question/);
     assert.doesNotMatch(sent, /cobalt source|EARLY-MARKER/);
   }
+  assert.ok(panelHtml.includes(a));
+  text = 'User: Notes: invalid';
+  sent = undefined;
+  await chat_with_notes(model, gen, 'panel', true);
+  assert.match(panelHtml, /No notes found/);
+  assert.ok(!panelHtml.includes(a));
+  assert.equal(sent, undefined);
 });
 
 test('dialog values and Related Notes render note content as literal text', async () => {

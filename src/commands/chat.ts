@@ -50,13 +50,17 @@ export async function chat_with_notes(model_embed: TextEmbeddingModel, model_gen
   if (!preview) { await replace_selection('\n\nGenerating notes response...'); }
   const result = await run_notes_chat_pipeline(prompt_text, model_embed, model_gen, settings, undefined, preview);
   if (!result) {
-    if (!preview) { await replace_selection(settings.chat_prefix + 'No notes found. Perhaps try to rephrase your question, or start a new chat note for fresh context.' + settings.chat_suffix); }
+    if (preview) {
+      await update_panel(panel, [], settings, null, 'No notes found.');
+    } else {
+      await replace_selection(settings.chat_prefix + 'No notes found. Perhaps try to rephrase your question, or start a new chat note for fresh context.' + settings.chat_suffix);
+    }
     return;
   }
 
   if (!preview) { await replace_selection(result.completion.replace(model_gen.user_prefix, `\n\n${result.note_links}${model_gen.user_prefix}`)); }
   result.nearest[0].embeddings = result.selected_embd
-  update_panel(panel, result.nearest, settings);
+  await update_panel(panel, result.nearest, settings);
 }
 
 export async function chat_with_notes_panel(
