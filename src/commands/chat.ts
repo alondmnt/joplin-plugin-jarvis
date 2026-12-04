@@ -46,7 +46,7 @@ export async function chat_with_notes(model_embed: TextEmbeddingModel, model_gen
   if (model_embed.model === null) { return; }
 
   const settings = await get_settings();
-  const prompt_text = await get_chat_prompt(model_gen);
+  const prompt_text = await read_editor_chat();
   if (!preview) { await replace_selection('\n\nGenerating notes response...'); }
   const result = await run_notes_chat_pipeline(prompt_text, model_embed, model_gen, settings, undefined, preview);
   if (!result) {
@@ -259,7 +259,8 @@ interface NotesChatPrompt {
 type ParsedData = { [key: string]: string };
 const cmd_block_pattern: RegExp = /```jarvis[\s\S]*?```/gm;
 
-export async function get_chat_prompt(model_gen: TextGenerationModel): Promise<string> {
+/** Read the complete editor conversation up to the cursor, including inline directives. */
+async function read_editor_chat(): Promise<string> {
   // get cursor position
   const cursor = await joplin.commands.execute('editor.execCommand', {
     name: 'getCursor',
@@ -278,11 +279,17 @@ export async function get_chat_prompt(model_gen: TextGenerationModel): Promise<s
   }
 
   // remove jarvis blocks (summary, links, command blocks)
-  prompt = stripJarvisBlocks(prompt);
-  // get last tokens
-  prompt = split_by_tokens([prompt], model_gen, model_gen.memory_tokens, 'last')[0].join(' ');
+  return stripJarvisBlocks(prompt);
+}
 
-  return prompt;
+/** Limit the conversation used as model input to the configured editor memory budget. */
+function trim_chat_history(prompt: string, model: TextGenerationModel): string {
+  return split_by_tokens([prompt], model, model.memory_tokens, 'last')[0].join(' ');
+}
+
+/** Get the bounded prompt for ordinary chat and completion. */
+export async function get_chat_prompt(model: TextGenerationModel): Promise<string> {
+  return trim_chat_history(await read_editor_chat(), model);
 }
 
 /** Parse the chat prompt and retrieve the nearest note chunks for it.
@@ -295,7 +302,7 @@ async function get_chat_prompt_and_notes(
   model_embed: TextEmbeddingModel,
   model_gen: TextGenerationModel,
   settings: JarvisSettings,
-  prompt_override?: string,
+  source_prompt: string,
   require_note: boolean = true,
   opts?: ModelCallOptions,
 ):
@@ -312,8 +319,8 @@ async function get_chat_prompt_and_notes(
     note = { id: '', title: '', body: '', markup_language: 1 };
   }
   try {
-    const source_prompt = typeof prompt_override === 'string' ? prompt_override : await get_chat_prompt(model_gen);
-    const prompt = get_notes_prompt(source_prompt, note, model_gen);
+    const history = require_note ? trim_chat_history(source_prompt, model_gen) : source_prompt;
+    const prompt = get_notes_prompt(history, note, model_gen, source_prompt);
 
     // An absent directive permits a corpus search. An empty explicit scope has no candidates.
     const allowedIds = prompt.notes;
@@ -482,26 +489,34 @@ async function get_chat_prompt_and_notes(
   }
 }
 
-function get_notes_prompt(prompt: string, note: any, model_gen: TextGenerationModel):
+/** Remove generated note references before interpreting conversation roles and directives. */
+function strip_reference_links(text: string): string {
+  return text.replace(/^\[\d+\]:.*$/gm, '').replace(new RegExp('^' + ref_notes_prefix + '.*$', 'gm'), '');
+}
+
+/** Return the last user turn only when it is the current turn. */
+function current_user_turn(text: string, model: TextGenerationModel): string {
+  const chat = model._parse_chat(text);
+  const last = chat[chat.length - 1];
+  return last?.role === 'user' ? last.content : '';
+}
+
+function get_notes_prompt(prompt: string, note: any, model_gen: TextGenerationModel, fullHistory: string):
     NotesChatPrompt {
-  // get global commands
   const commands = get_global_commands(note.body);
   note.body = stripJarvisBlocks(note.body);
 
-  // (previous responses) strip reference link definitions and legacy ref notes prefix
-  prompt = prompt.replace(/^\[\d+\]:.*$/gm, '');
-  prompt = prompt.replace(new RegExp('^' + ref_notes_prefix + '.*$', 'gm'), '');
-  const chat = model_gen._parse_chat(prompt);
-  let last_user_prompt = '';
-  if (chat[chat.length -1].role === 'user') {
-    last_user_prompt = chat[chat.length - 1].content;
-  }
+  // Resolve scope from the complete turn even if its first lines exceed the memory budget.
+  const truncated = prompt !== fullHistory;
+  prompt = strip_reference_links(prompt);
+  const last_user_prompt = current_user_turn(prompt, model_gen);
+  const scopeTurn = truncated ? current_user_turn(strip_reference_links(fullHistory), model_gen) : last_user_prompt;
 
   // (user input) parse lines that start with {search_notes_prefix}, and strip them from the prompt
   let search = commands[search_notes_cmd.slice(0, -1).toLocaleLowerCase()];  // last search string
   const search_regex = new RegExp('^' + search_notes_cmd + '.*$', 'igm');
   prompt = prompt.replace(search_regex, '');
-  let matches = last_user_prompt.match(search_regex);
+  let matches = scopeTurn.match(search_regex);
   if (matches !== null) {
     search = matches[matches.length - 1].substring(search_notes_cmd.length).trim();
   };
@@ -514,7 +529,7 @@ function get_notes_prompt(prompt: string, note: any, model_gen: TextGenerationMo
   }
   const notes_regex = new RegExp('^' + user_notes_cmd + '.*$', 'igm');
   prompt = prompt.replace(notes_regex, '');
-  matches = last_user_prompt.match(notes_regex);
+  matches = scopeTurn.match(notes_regex);
   if (matches !== null) {
     // get all note IDs (32 alphanumeric characters)
     note_ids = matches[matches.length - 1].match(/[a-zA-Z0-9]{32}/g);

@@ -263,3 +263,5 @@ When you supply `Notes:` or `Search:`, collection chat and its preview use
 only matching indexed notes. If both are present, their note IDs are combined
 and search keywords must still match the excerpt. If no eligible excerpts
 remain, Jarvis reports that no notes were found.
+In the editor, inline scope directives apply to the complete current user turn,
+including lines earlier than the configured chat memory window.

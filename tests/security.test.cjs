@@ -137,6 +137,39 @@ test('collection chat scopes its actual provider request and restores the normal
   corpusCaches.delete(model.id);
 });
 
+test('editor preview scopes a long turn before trimming model input', async () => {
+  const { chat_with_notes } = require('src/commands/chat');
+  const { TextGenerationModel } = require('src/models/models');
+  const a = 'a'.repeat(32), b = 'b'.repeat(32);
+  const bodies = { [a]: 'amber source', [b]: 'cobalt source' };
+  const vector = new Float32Array([1, 0]);
+  const model = { model: true, max_block_size: 100, count_tokens: () => 1, embed: async () => vector,
+    embeddings: Object.entries(bodies).map(([id, body]) => ({ id, title: id, line: 0, body_idx: 0,
+      length: body.length, embedding: vector })) };
+  let text, sent;
+  const gen = { _parse_chat: TextGenerationModel.prototype._parse_chat, base_chat: [],
+    user_prefix: 'User:', model_prefix: 'Assistant:', memory_tokens: 128, context_tokens: 1000,
+    count_tokens: value => value.length, chat: async value => { sent = value; return ''; } };
+  joplin.commands = { execute: async (_, command) => command.name === 'getRange' ? text : { line: 2, ch: 80 } };
+  joplin.workspace = { selectedNote: async () => ({ id: 'editor', title: 'Chat', body: text }) };
+  joplin.views.panels = { setHtml() {} };
+  joplin.settings = { values: async () => ({ notes_exclude_folders: '', chat_prefix: '', chat_suffix: '',
+    notes_context_history: 1, notes_keyword_weight: 0, notes_min_similarity: 0, notes_min_length: 1 }) };
+  joplin.data.get = async ([route, id, field], options) => {
+    if (route === 'search') return { items: options.type === 'tag' ? [] : [{ id: a }] };
+    if (field) return { items: [] };
+    return { id, title: id, body: bodies[id] };
+  };
+  for (const directive of [`Notes: ${a}`, 'Search: notebook:Trial']) {
+    text = `User: Notes: ${b}\nAssistant: Previous answer\nUser: ${directive}\nEARLY-MARKER ${'ordinary words '.repeat(40)}final question`;
+    sent = undefined;
+    await chat_with_notes(model, gen, 'panel', true);
+    assert.match(sent, /amber source/);
+    assert.match(sent, /final question/);
+    assert.doesNotMatch(sent, /cobalt source|EARLY-MARKER/);
+  }
+});
+
 test('dialog values and Related Notes render note content as literal text', async () => {
   const { createDocument } = require('@mixmark-io/domino');
   const { get_completion_params } = require('src/commands/ask');
