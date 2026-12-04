@@ -42,17 +42,25 @@ test('a later tag membership page protects previously indexed notes in both sear
 test('indexing stops on a failed exclusion lookup and skips the tagged body on retry', async () => {
   const { update_embeddings } = require('src/notes/embeddingUpdate');
   const sent = [];
-  const model = { embeddings: [], embed: async text => { sent.push(text); return new Float32Array([1]); } };
-  const batch = [{ id: 'private', body: 'private text' }];
-  const run = () => update_embeddings(batch, model, {}, new AbortController(), false);
+  const model = { embeddings: [], max_block_size: 100, count_tokens: () => 1,
+    embed: async text => { sent.push(text); return new Float32Array([1]); } };
+  const run = () => update_embeddings([
+    { id: 'private', body: 'private text', title: 'Private' },
+    { id: 'public', body: 'ordinary text', title: 'Ordinary' },
+  ], model, {}, new AbortController(), false);
   joplin.data.get = async () => { throw new Error('tag lookup unavailable'); };
   await assert.rejects(run(), /unavailable/);
-  joplin.data.get = async ([route], options) => ({
-    items: route === 'search' ? [{ title: options.query, id: 'tag' }] : [{ id: 'private' }],
-  });
-  const result = await run();
-  assert.equal(result.processedCount, 0);
   assert.deepEqual(sent, []);
+  joplin.data.get = async ([route], options) => {
+    if (route === 'search') return { items: [{ title: options.query, id: 'tag' }] };
+    return { items: route === 'tags' ? [{ id: 'private' }] : [] };
+  };
+  const result = await run();
+  assert.deepEqual(result.failedNotes, []);
+  assert.equal(result.processedCount, 1);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /ordinary text/);
+  assert.deepEqual(model.embeddings.map(block => block.id), ['public']);
 });
 
 test('collection chat scopes its actual provider request and restores the normal threshold on the next turn', async () => {
