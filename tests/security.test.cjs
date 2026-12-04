@@ -235,9 +235,8 @@ test('excerpt matching preserves literal punctuation, whole words, phrases and p
   assert.ok(match('a---b')('a---b'));
 });
 
-test('PubMed abstracts, PMC article text and HTML notes survive parser updates', async t => {
+test('PubMed abstracts and PMC article text survive parser updates', async t => {
   const { runPubmedQuery, getPubmedFullText } = require('src/research/pubmed');
-  const { htmlToText } = require('src/utils');
   const abstract = '<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>1</PMID><Article>' +
     '<ArticleTitle>Study</ArticleTitle><Abstract><AbstractText>Measure A &amp; B.</AbstractText></Abstract>' +
     '</Article></MedlineCitation></PubmedArticle></PubmedArticleSet>';
@@ -253,6 +252,10 @@ test('PubMed abstracts, PMC article text and HTML notes survive parser updates',
   const full = await getPubmedFullText({ ...paper, pmcid: 'PMC1' }, {});
   assert.equal(full.full_text_retrieved, true);
   assert.match(full.text, /Résumé of A & B/);
+});
+
+test('HTML notes preserve readable text without a browser DOM', async () => {
+  const { htmlToText } = require('src/utils');
   assert.match(await htmlToText('<html><body><article><p>Plain note text.</p></article></body></html>'), /Plain note text/);
 });
 

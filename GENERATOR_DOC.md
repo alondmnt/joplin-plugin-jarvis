@@ -37,7 +37,7 @@ For a clean build, run `nvm use 24` and `npm ci` in the project root.
 The committed lockfile fixes the dependency versions. The existing `prepare`
 script builds the main bundle and content scripts and creates the JPL in
 `publish/`. For subsequent source edits, run `npm run dist`.
-Run `node tests/run-regressions.cjs security.test.cjs` for the plugin regression tests.
+Run `node tests/run-regressions.cjs` for the plugin regression tests.
 
 The project is setup to use TypeScript, although you can change the configuration to use plain JavaScript.
 
