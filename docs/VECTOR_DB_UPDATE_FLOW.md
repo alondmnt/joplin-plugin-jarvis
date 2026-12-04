@@ -497,3 +497,6 @@ Each indexing batch resolves both exclusion tags by title and reads every page o
 their note membership before embedding. A failed lookup aborts the batch and
 leaves the sweep timestamp available for retry. Searches resolve exclusions
 again so a newly tagged note is filtered even if its vectors are still cached.
+Related Notes shares that snapshot across the selected-note check, cache build
+and ranking. A scoped chat still builds the corpus cache for the full eligible
+library and restricts ranking to the requested notes.

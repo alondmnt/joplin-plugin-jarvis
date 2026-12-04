@@ -46,9 +46,8 @@ export async function get_excluded_note_ids_by_tags(): Promise<Set<string>> {
   return excludedIds;
 }
 
-/** Resolve candidate eligibility once per search, including searches on a warm index. */
-export async function get_note_filter(allowedIds?: ReadonlySet<string>): Promise<(id: string) => boolean> {
-  const excluded = await get_excluded_note_ids_by_tags();
+/** Restrict scoring to the request scope using its exclusion snapshot. */
+export function get_note_filter(excluded: ReadonlySet<string>, allowedIds?: ReadonlySet<string>): (id: string) => boolean {
   return id => !excluded.has(id) && (!allowedIds || allowedIds.has(id));
 }
 
@@ -123,7 +122,7 @@ export function should_exclude_note(
   note: { id?: string; parent_id?: string; is_conflict?: boolean; deleted_time?: number },
   noteTags?: string[] | null,
   settings?: JarvisSettings | null,
-  options: { checkDeleted?: boolean; checkTags?: boolean; excludedByTag?: Set<string> } = {}
+  options: { checkDeleted?: boolean; checkTags?: boolean; excludedByTag?: ReadonlySet<string> } = {}
 ): { excluded: boolean; reason?: ExclusionReason } {
   const { checkDeleted = false, checkTags = true, excludedByTag } = options;
 

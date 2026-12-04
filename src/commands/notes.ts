@@ -591,8 +591,8 @@ export async function find_notes(model: TextEmbeddingModel, panel: string, expli
 
   // Skip search for excluded notes on automatic triggers (respect user's exclusion intent).
   // Explicit triggers (e.g., toggle panel command) bypass this check.
+  const excludedByTag = await get_excluded_note_ids_by_tags();
   if (!explicit) {
-    const excludedByTag = await get_excluded_note_ids_by_tags();
     const exclusionResult = should_exclude_note(note, null, settings,
       { checkDeleted: true, excludedByTag });
     if (exclusionResult.excluded) {
@@ -616,11 +616,11 @@ export async function find_notes(model: TextEmbeddingModel, panel: string, expli
   // multi-chunk search: score each chunk of the current note independently
   // fall back to single-vector when user has selected specific text
   if (!selected || selected === note.body) {
-    nearest = await search_by_note(note.id, note.title, model, settings);
+    nearest = await search_by_note(note.id, note.title, model, settings, excludedByTag);
   }
   if (!nearest) {
     try {
-      nearest = await find_nearest_notes(model.embeddings, note.id, note.markup_language, note.title, selected, model, settings, { panel, headless: true });
+      nearest = await find_nearest_notes(model.embeddings, note.id, note.markup_language, note.title, selected, model, settings, { panel, headless: true, excludedByTag });
     } catch (error) {
       if (error instanceof ModelError) {
         await update_panel(panel, [], settings, null, error.message);

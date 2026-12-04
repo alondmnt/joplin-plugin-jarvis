@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 global.joplin = { data: { userDataGet: async () => undefined }, views: { dialogs: { create: () => 'preview' } } };
-const { get_note_filter, should_exclude_note } = require('src/notes/noteHelpers');
+const { get_note_filter, get_excluded_note_ids_by_tags, should_exclude_note } = require('src/notes/noteHelpers');
 const { SimpleCorpusCache } = require('src/notes/embeddingCache');
 const { maxsim_search } = require('src/notes/searchOrchestration');
 
@@ -20,12 +20,12 @@ test('a later tag membership page protects previously indexed notes in both sear
     if (fail) throw new Error('interrupted membership lookup');
     return { items: tagged ? [{ id: 'private' }] : [] };
   };
-  assert.equal((await get_note_filter())('private'), true);
+  assert.equal(get_note_filter(await get_excluded_note_ids_by_tags())('private'), true);
   tagged = true;
   fail = true;
-  await assert.rejects(get_note_filter(), /interrupted/);
+  await assert.rejects(get_excluded_note_ids_by_tags(), /interrupted/);
   fail = false;
-  const eligible = await get_note_filter();
+  const eligible = get_note_filter(await get_excluded_note_ids_by_tags());
   const query = new Float32Array([1, 0]);
   const blocks = ['private', 'public'].map(id => ({ id, length: 20, embedding: query }));
   const settings = { notes_min_similarity: 0, notes_min_length: 1, notes_max_hits: 1 };
@@ -37,6 +37,31 @@ test('a later tag membership page protects previously indexed notes in both sear
   cache.q8Buffer = new Int8Array([127, 0, 120, 7]);
   cache.blocks = [{ noteId: 'private', qOffset: 0 }, { noteId: 'public', qOffset: 2 }];
   assert.deepEqual(cache.search({ values: new Int8Array([127, 0]) }, 1, 0, eligible).map(b => b.id), ['public']);
+});
+
+test('automatic related-note selection reads one exclusion snapshot per operation', async () => {
+  const { find_notes } = require('src/commands/notes');
+  const tagQueries = [];
+  joplin.views.panels = { visible: () => true, setHtml() {} };
+  joplin.workspace = { selectedNote: async () => ({ id: 'active', title: 'Trial', body: 'marker' }) };
+  joplin.commands = { execute: async () => '' };
+  joplin.settings = { values: async () => ({ notes_exclude_folders: '', chat_prefix: '', chat_suffix: '',
+    notes_multi_chunk_search: true, notes_min_similarity: 0, notes_min_length: 1, notes_max_hits: 2 }) };
+  joplin.data.get = async ([route, id, field], options) => {
+    if (route === 'search' && options.type === 'tag') tagQueries.push(options.query);
+    if (route === 'notes' && id && !field) return { title: 'Trial' };
+    return { items: [] };
+  };
+  const vector = new Float32Array([1, 0]);
+  const block = id => ({ id, title: 'Trial', length: 20, line: 0, embedding: vector });
+  const model = { model: true, embeddings: [block('active'), block('other')], max_block_size: 100,
+    count_tokens: () => 1, embed: async () => vector };
+  for (const multiChunk of [true, false]) {
+    if (!multiChunk) model.embeddings = [block('other')]; // Force the single-vector fallback.
+    tagQueries.length = 0;
+    await find_notes(model, 'notes');
+    assert.deepEqual(tagQueries, ['jarvis-exclude', 'exclude.from.jarvis']);
+  }
 });
 
 test('indexing stops on a failed exclusion lookup and skips the tagged body on retry', async () => {
