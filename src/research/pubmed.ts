@@ -10,6 +10,11 @@ const PUBMED_TIMEOUT = 15000;
 // A batch contains up to 40 bibliographic records. A single PMC article can include long tables.
 const PUBMED_RECORD_BYTES = 4 * 1024 * 1024;
 const PMC_ARTICLE_BYTES = 8 * 1024 * 1024;
+/** Identifies a body that exceeded the byte limit and can be retried as smaller batches. */
+class XmlSizeLimitError extends RangeError {
+  constructor() { super('PubMed XML exceeds the response size limit'); }
+}
+
 const PUBMED_MAX_RETRIES = 2;
 const PUBMED_BACKOFF_BASE = 500;
 
@@ -116,8 +121,12 @@ async function fetchPubmedIds(query: string, maxResults: number, settings: Jarvi
 
 async function fetchPubmedRecords(pmids: string[], settings: JarvisSettings): Promise<PaperInfo[]> {
   const results: PaperInfo[] = [];
+  const batches: string[][] = [];
   for (let i = 0; i < pmids.length; i += PUBMED_EFETCH_BATCH) {
-    const batch = pmids.slice(i, i + PUBMED_EFETCH_BATCH);
+    batches.push(pmids.slice(i, i + PUBMED_EFETCH_BATCH));
+  }
+  while (batches.length) {
+    const batch = batches.shift();
     const params = new URLSearchParams({
       db: 'pubmed',
       id: batch.join(','),
@@ -138,7 +147,13 @@ async function fetchPubmedRecords(pmids: string[], settings: JarvisSettings): Pr
         }
       });
     } catch (error) {
-      console.debug('PUBMED FETCH ERROR', error);
+      if (error instanceof XmlSizeLimitError && batch.length > 1) {
+        // Keep result order and the usual delay between requests, including split batches.
+        const mid = Math.ceil(batch.length / 2);
+        batches.unshift(batch.slice(0, mid), batch.slice(mid));
+      } else {
+        console.debug('PUBMED FETCH ERROR', error);
+      }
     }
     await throttlePubmed(settings);
   }
@@ -180,13 +195,13 @@ async function readXml(response: Response, limit: number): Promise<string> {
   let text = '';
   try {
     if (Number(response.headers.get('content-length')) > limit) {
-      throw new RangeError('PubMed XML exceeds the response size limit');
+      throw new XmlSizeLimitError();
     }
     while (true) {
       const { done, value } = await reader.read();
       if (done) return text + decoder.decode();
       bytes += value.byteLength;
-      if (bytes > limit) throw new RangeError('PubMed XML exceeds the response size limit');
+      if (bytes > limit) throw new XmlSizeLimitError();
       text += decoder.decode(value, { stream: true });
     }
   } catch (error) {

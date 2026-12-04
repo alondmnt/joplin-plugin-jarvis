@@ -256,6 +256,23 @@ test('PubMed abstracts, PMC article text and HTML notes survive parser updates',
   assert.match(await htmlToText('<html><body><article><p>Plain note text.</p></article></body></html>'), /Plain note text/);
 });
 
+test('oversized PubMed batches retain neighbouring papers in order and stop at a single PMID', async t => {
+  const { runPubmedQuery } = require('src/research/pubmed');
+  const requests = [];
+  t.mock.method(global, 'fetch', async input => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('esearch.fcgi')) return Response.json({ esearchresult: { idlist: ['1', '2', '3'] } });
+    if (url.hostname === 'icite.od.nih.gov') return Response.json({ data: [] });
+    const ids = url.searchParams.get('id');
+    requests.push(ids);
+    if (ids.includes('2')) return new Response('oversized', { headers: { 'content-length': String(4 * 1024 * 1024 + 1) } });
+    return new Response(`<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>${ids}</PMID><Article><ArticleTitle>Study ${ids}</ArticleTitle><Abstract><AbstractText>Trial record</AbstractText></Abstract></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>`);
+  });
+  const papers = await runPubmedQuery('trial', 3, {});
+  assert.deepEqual(requests, ['1,2,3', '1,2', '1', '2', '3']);
+  assert.deepEqual(papers.map(paper => paper.pmid), ['1', '3']);
+});
+
 test('oversized chunked PMC responses cancel once and retain the abstract', async t => {
   const { getPubmedFullText } = require('src/research/pubmed');
   let cancelled = false;
