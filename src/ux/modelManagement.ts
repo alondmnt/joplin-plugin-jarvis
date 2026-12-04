@@ -1,3 +1,4 @@
+import { escapeHtml } from './html';
 import joplin from 'api';
 import { ModelType } from 'api/types';
 import { getLogger } from '../utils/logger';
@@ -28,18 +29,6 @@ interface DeletionSummary {
   removedMeta: number;
   skippedNotes: number;
   errors: number;
-}
-
-/**
- * Escape HTML special characters to prevent user-provided metadata from breaking dialog markup.
- */
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 /**

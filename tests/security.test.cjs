@@ -1,0 +1,323 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+global.joplin = { data: { userDataGet: async () => undefined }, views: { dialogs: { create: () => 'preview' } } };
+const { get_note_filter, get_excluded_note_ids_by_tags, should_exclude_note } = require('src/notes/noteHelpers');
+const { SimpleCorpusCache } = require('src/notes/embeddingCache');
+const { maxsim_search } = require('src/notes/searchOrchestration');
+
+test('a later tag membership page protects previously indexed notes in both search paths', async () => {
+  assert.equal(should_exclude_note({}, ['Exclude.From.Jarvis']).reason, 'tag');
+  let tagged = false;
+  let fail = false;
+  joplin.data.get = async (route, options) => {
+    if (route[0] === 'search') {
+      assert.equal(options.type, 'tag');
+      return { items: options.query === 'jarvis-exclude' ? [{ id: 'tag', title: 'Jarvis-Exclude' }] : [] };
+    }
+    assert.deepEqual(route, ['tags', 'tag', 'notes']);
+    if (options.page === 1) return { items: [], has_more: true };
+    if (fail) throw new Error('interrupted membership lookup');
+    return { items: tagged ? [{ id: 'private' }] : [] };
+  };
+  assert.equal(get_note_filter(await get_excluded_note_ids_by_tags())('private'), true);
+  tagged = true;
+  fail = true;
+  await assert.rejects(get_excluded_note_ids_by_tags(), /interrupted/);
+  fail = false;
+  const eligible = get_note_filter(await get_excluded_note_ids_by_tags());
+  const query = new Float32Array([1, 0]);
+  const blocks = ['private', 'public'].map(id => ({ id, length: 20, embedding: query }));
+  const settings = { notes_min_similarity: 0, notes_min_length: 1, notes_max_hits: 1 };
+  assert.deepEqual(maxsim_search([query], blocks, undefined, '', settings, eligible).map(b => b.id), ['public']);
+
+  const cache = new SimpleCorpusCache();
+  // Seed a warm index that predates the tag change.
+  cache.dim = 2;
+  cache.q8Buffer = new Int8Array([127, 0, 120, 7]);
+  cache.blocks = [{ noteId: 'private', qOffset: 0 }, { noteId: 'public', qOffset: 2 }];
+  assert.deepEqual(cache.search({ values: new Int8Array([127, 0]) }, 1, 0, eligible).map(b => b.id), ['public']);
+});
+
+test('catalog attaches an existing mixed-case exclusion tag by ID', async t => {
+  const { ensure_catalog_note } = require('src/notes/catalog');
+  const attached = [];
+  const original = joplin.data;
+  t.after(() => { joplin.data = original; });
+  joplin.data = { ...original, get: async ([route, , field], options) => {
+    if (field === 'tags') return { items: [{ title: 'Jarvis-Database' }] };
+    if (route === 'search' && options.type === 'tag') return { items: [{ id: 'tag-id', title: 'Jarvis-Exclude' }] };
+    if (route === 'search') return { items: [{ id: 'catalog', title: 'Jarvis Database Catalog' }] };
+    return { id: 'catalog' };
+  }, post: async (path, _, data) => { attached.push([path, data]); } };
+  assert.equal(await ensure_catalog_note(), 'catalog');
+  assert.deepEqual(attached, [[['tags', 'tag-id', 'notes'], { id: 'catalog' }]]);
+});
+
+test('automatic related-note selection reads one exclusion snapshot per operation', async () => {
+  const { find_notes } = require('src/commands/notes');
+  const tagQueries = [];
+  joplin.views.panels = { visible: () => true, setHtml() {} };
+  joplin.workspace = { selectedNote: async () => ({ id: 'active', title: 'Trial', body: 'marker' }) };
+  joplin.commands = { execute: async () => '' };
+  joplin.settings = { values: async () => ({ notes_exclude_folders: '', chat_prefix: '', chat_suffix: '',
+    notes_multi_chunk_search: true, notes_min_similarity: 0, notes_min_length: 1, notes_max_hits: 2 }) };
+  joplin.data.get = async ([route, id, field], options) => {
+    if (route === 'search' && options.type === 'tag') tagQueries.push(options.query);
+    if (route === 'notes' && id && !field) return { title: 'Trial' };
+    return { items: [] };
+  };
+  const vector = new Float32Array([1, 0]);
+  const block = id => ({ id, title: 'Trial', length: 20, line: 0, embedding: vector });
+  const model = { model: true, embeddings: [block('active'), block('other')], max_block_size: 100,
+    count_tokens: () => 1, embed: async () => vector };
+  for (const multiChunk of [true, false]) {
+    if (!multiChunk) model.embeddings = [block('other')]; // Force the single-vector fallback.
+    tagQueries.length = 0;
+    await find_notes(model, 'notes');
+    assert.deepEqual(tagQueries, ['jarvis-exclude', 'exclude.from.jarvis']);
+  }
+});
+
+test('indexing stops on a failed exclusion lookup and skips the tagged body on retry', async () => {
+  const { update_embeddings } = require('src/notes/embeddingUpdate');
+  const sent = [];
+  const model = { embeddings: [], max_block_size: 100, count_tokens: () => 1,
+    embed: async text => { sent.push(text); return new Float32Array([1]); } };
+  const run = () => update_embeddings([
+    { id: 'private', body: 'private text', title: 'Private' },
+    { id: 'public', body: 'ordinary text', title: 'Ordinary' },
+  ], model, {}, new AbortController(), false);
+  joplin.data.get = async () => { throw new Error('tag lookup unavailable'); };
+  await assert.rejects(run(), /unavailable/);
+  assert.deepEqual(sent, []);
+  joplin.data.get = async ([route], options) => {
+    if (route === 'search') return { items: [{ title: options.query, id: 'tag' }] };
+    return { items: route === 'tags' ? [{ id: 'private' }] : [] };
+  };
+  const result = await run();
+  assert.deepEqual(result.failedNotes, []);
+  assert.equal(result.processedCount, 1);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /ordinary text/);
+  assert.deepEqual(model.embeddings.map(block => block.id), ['public']);
+});
+
+test('collection chat scopes its actual provider request and restores the normal threshold on the next turn', async t => {
+  const { chat_with_notes_panel } = require('src/commands/chat');
+  const ids = ['a', 'b', 'c'].map(c => c.repeat(32));
+  const bodies = ['selected excerpt', 'unrelated excerpt', 'excluded excerpt'];
+  const sent = [];
+  const blocks = ids.map((id, i) => ({
+    id, title: id, line: 0, level: 0, body_idx: 0, length: bodies[i].length,
+    embedding: new Float32Array(i === 0 ? [0.1, 0.99] : [1, 0]),
+  }));
+  joplin.data.get = async ([route, id, field], options) => {
+    if (route === 'search' && options.type === 'tag') return { items: [{ id: 'tag', title: options.query }] };
+    if (route === 'search' && options.type === 'note') return { items: [] };
+    if (route === 'tags') return { items: [{ id: ids[2] }] };
+    if (route === 'search') return options.page === 1 ? { items: [], has_more: true } : { items: [{ id: ids[0] }] };
+    if (route === 'notes' && !id) return { items: ids.map(id => ({ id })), has_more: false };
+    if (field) return { items: [] };
+    if (!ids.includes(id)) throw new Error('Note not found');
+    return { id, title: id, body: bodies[ids.indexOf(id)], markup_language: 1 };
+  };
+  const model = { model: true, embeddings: blocks, max_block_size: 100, count_tokens: () => 1,
+    embed: async () => new Float32Array([1, 0]) };
+  const gen = { _parse_chat: text => [{ role: 'user', content: text }], count_tokens: () => 1,
+    context_tokens: 1000, chat: async text => { sent.push(text); return 'answer'; }, clean_completion: text => text };
+  const settings = { notes_context_history: 1, notes_min_similarity: 0.8, notes_min_length: 1,
+    notes_keyword_weight: 0, notes_max_hits: 1, chat_suffix: '', chat_prefix: '' };
+  const run = prompt => chat_with_notes_panel(prompt, [{ role: 'user', content: prompt }], model, gen, settings);
+  const { corpusCaches, userDataStore } = require('src/notes/embeddings');
+  const { build_shards } = require('src/notes/shards');
+  const { quantize_per_row } = require('src/notes/q8');
+  model.id = 'fixture';
+  t.after(() => corpusCaches.delete(model.id));
+  t.mock.method(userDataStore, 'getMeta', async id => ids.includes(id)
+    ? { models: { fixture: { epoch: 1, dim: 2 } } } : null);
+  t.mock.method(userDataStore, 'getShard', async id => {
+    const block = blocks.find(b => b.id === id);
+    return build_shards({ epoch: 1, quantized: quantize_per_row([block.embedding]), meta: [
+      { title: block.title, lineNumber: 0, headingLevel: 0, bodyStart: 0, bodyLength: block.length },
+    ] })[0];
+  });
+  for (const inUserData of [false, true]) {
+    settings.notes_db_in_user_data = inUserData;
+    model.embeddings = inUserData ? [] : blocks;
+    assert.equal(corpusCaches.has(model.id), false);
+    sent.length = 0;
+    await run('Notes: invalid');
+    assert.equal(sent.length, 0);
+    await run('question\nSearch: notebook:example');
+    assert.match(sent[0], /selected excerpt/);
+    assert.doesNotMatch(sent[0], /unrelated excerpt|excluded excerpt/);
+    assert.equal(settings.notes_min_similarity, 0.8);
+    if (inUserData) assert.equal(corpusCaches.get(model.id).isFullyBuilt(), true);
+    await run('question');
+    assert.match(sent[1], /unrelated excerpt/);
+    assert.doesNotMatch(sent[1], /selected excerpt|excluded excerpt/);
+  }
+});
+
+test('editor preview scopes a long turn before trimming model input', async () => {
+  const { chat_with_notes } = require('src/commands/chat');
+  const { TextGenerationModel } = require('src/models/models');
+  const a = 'a'.repeat(32), b = 'b'.repeat(32);
+  const bodies = { [a]: 'amber source', [b]: 'cobalt source' };
+  const vector = new Float32Array([1, 0]);
+  const model = { model: true, max_block_size: 100, count_tokens: () => 1, embed: async () => vector,
+    embeddings: Object.entries(bodies).map(([id, body]) => ({ id, title: id, line: 0, body_idx: 0,
+      length: body.length, embedding: vector })) };
+  let text, sent, panelHtml;
+  const gen = { _parse_chat: TextGenerationModel.prototype._parse_chat, base_chat: [],
+    user_prefix: 'User:', model_prefix: 'Assistant:', memory_tokens: 128, context_tokens: 1000,
+    count_tokens: value => value.length, chat: async value => { sent = value; return ''; } };
+  joplin.commands = { execute: async (_, command) => command.name === 'getRange' ? text : { line: 2, ch: 80 } };
+  joplin.workspace = { selectedNote: async () => ({ id: 'editor', title: 'Chat', body: text }) };
+  joplin.views.panels = { setHtml: (_, html) => { panelHtml = html; } };
+  joplin.settings = { values: async () => ({ notes_exclude_folders: '', chat_prefix: '', chat_suffix: '',
+    notes_context_history: 1, notes_keyword_weight: 0, notes_min_similarity: 0, notes_min_length: 1 }) };
+  joplin.data.get = async ([route, id, field], options) => {
+    if (route === 'search') return { items: options.type === 'tag' ? [] : [{ id: a }] };
+    if (field) return { items: [] };
+    return { id, title: id, body: bodies[id] };
+  };
+  for (const directive of [`Notes: ${a}`, 'Search: notebook:Trial']) {
+    text = `User: Notes: ${b}\nAssistant: Previous answer\nHeading\n===\n${'old text '.repeat(36)}\nUser: ${directive}\nEARLY-MARKER ${'ordinary words '.repeat(40)}final question`;
+    sent = undefined;
+    await chat_with_notes(model, gen, 'panel', true);
+    assert.match(sent, /amber source/);
+    assert.match(sent, /final question/);
+    assert.doesNotMatch(sent, /cobalt source|EARLY-MARKER/);
+  }
+  text = `User: Notes: ${a}\nUser: ${'ordinary words '.repeat(40)}final question`;
+  await chat_with_notes(model, gen, 'panel', true);
+  assert.match(sent, /amber source/);
+  assert.match(sent, /cobalt source/);
+  assert.ok(panelHtml.includes(a));
+  text = 'User: Notes: invalid';
+  sent = undefined;
+  await chat_with_notes(model, gen, 'panel', true);
+  assert.match(panelHtml, /No notes found/);
+  assert.ok(!panelHtml.includes(a));
+  assert.equal(sent, undefined);
+});
+
+test('dialog values and Related Notes render note content as literal text', async () => {
+  const { createDocument } = require('@mixmark-io/domino');
+  const { get_completion_params } = require('src/commands/ask');
+  const { update_panel } = require('src/ux/panel');
+  const { parse_dropdown_json } = require('src/ux/settings');
+  const sample = 'A & B "</textarea>" <strong>draft</strong>';
+  let html;
+  joplin.commands = { execute: async () => sample };
+  joplin.views.dialogs = { setHtml: async (_, value) => { html = value; }, addScript() {}, setButtons() {},
+    setFitToContent() {}, open: async () => ({ id: 'cancel' }) };
+  const options = parse_dropdown_json({ [sample]: sample }, sample);
+  await get_completion_params('ask', { instruction: options });
+  const dialog = createDocument(html);
+  assert.equal(dialog.querySelector('textarea').value, sample);
+  assert.equal(dialog.querySelector('option').value, sample);
+  assert.equal(dialog.querySelector('option').textContent, sample);
+  joplin.views.panels = { setHtml: async (_, value) => { html = value; } };
+  await update_panel('notes', [{ id: 'note', title: sample, embeddings: [] }], { notes_panel_user_style: '' });
+  assert.equal(createDocument(html).querySelector('summary a').textContent, sample);
+});
+
+test('new and restored chat show remote images as links and save original Markdown', async () => {
+  const { initialize_chat_panel } = require('src/chatPanel');
+  const { createDocument } = require('@mixmark-io/domino');
+  let message;
+  let saved;
+  joplin.views.panels = { create: () => 'chat', addScript() {}, setHtml() {}, onMessage: (_, fn) => { message = fn; } };
+  joplin.workspace = { selectedNote: async () => ({ parent_id: 'folder' }) };
+  joplin.data.post = async (_, __, note) => { saved = note; return { id: 'saved', ...note }; };
+  const local = ':/' + 'a'.repeat(32);
+  const markdown = `![figure](//example.org/chart) ![attachment](${local}) [*![linked figure](https://example.org/thumbnail)*](https://example.org/article)`;
+  await initialize_chat_panel(() => ({ settings: { chat_prefix: '', chat_suffix: '' },
+    model_gen: { model: true, chat: async () => markdown, clean_completion: value => value } }));
+  const history = [{ role: 'user', content: 'show figure' }];
+  const reply = await message({ type: 'chat', history, prompt: 'show figure' });
+  const restored = await message({ type: 'initPanel' });
+  for (const html of [reply.html, restored.history.at(-1).html]) {
+    const doc = createDocument(html);
+    assert.equal(doc.querySelectorAll('img').length, 1);
+    assert.equal(doc.querySelector('img').getAttribute('src'), local);
+    const links = Array.from(doc.querySelectorAll('a'), link => [link.getAttribute('href'), link.textContent]);
+    assert.deepEqual(links, [['https://example.org/chart', 'figure'], ['https://example.org/article', 'linked figure']]);
+  }
+  await message({ type: 'savePanelChatToNote', history: [...history, { role: 'assistant', content: markdown }] });
+  assert.ok(saved.body.includes(markdown));
+});
+
+test('excerpt matching preserves literal punctuation, whole words, phrases and prefixes', () => {
+  const { compile_search_keywords: match } = require('src/utils');
+  assert.ok(match('title:project "clinical study" treat* C++ [v2]')('Clinical study of treatments in C++ [v2].'));
+  assert.ok(match('tag:private')('any excerpt'));
+  assert.ok(match('A.B')('literal a.b'));
+  assert.equal(match('A.B')('a-b'), false);
+  assert.equal(match('cat')('catalogue'), false);
+  assert.equal(match('"two words"')('two other words'), false);
+  assert.ok(match('a---b')('a---b'));
+});
+
+test('PubMed abstracts and PMC article text survive parser updates', async t => {
+  const { runPubmedQuery, getPubmedFullText } = require('src/research/pubmed');
+  const abstract = '<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>1</PMID><Article>' +
+    '<ArticleTitle>Study</ArticleTitle><Abstract><AbstractText>Measure A &amp; B.</AbstractText></Abstract>' +
+    '</Article></MedlineCitation></PubmedArticle></PubmedArticleSet>';
+  const article = '<pmc-articleset><article><body><sec><title>Results</title><p>Résumé of A &amp; B.</p></sec></body></article></pmc-articleset>';
+  t.mock.method(global, 'fetch', async input => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('esearch.fcgi')) return Response.json({ esearchresult: { idlist: ['1'] } });
+    if (url.hostname === 'icite.od.nih.gov') return Response.json({ data: [] });
+    return new Response(url.searchParams.get('db') === 'pmc' ? article : abstract);
+  });
+  const [paper] = await runPubmedQuery('study', 1, {});
+  assert.match(paper.text, /Measure A & B/);
+  const full = await getPubmedFullText({ ...paper, pmcid: 'PMC1' }, {});
+  assert.equal(full.full_text_retrieved, true);
+  assert.match(full.text, /Résumé of A & B/);
+});
+
+test('HTML notes preserve readable text without a browser DOM', async () => {
+  const { htmlToText } = require('src/utils');
+  assert.match(await htmlToText('<html><body><article><p>Plain note text.</p></article></body></html>'), /Plain note text/);
+});
+
+test('oversized PubMed batches retain neighbouring papers in order and stop at a single PMID', async t => {
+  const { runPubmedQuery } = require('src/research/pubmed');
+  const requests = [];
+  t.mock.method(global, 'fetch', async input => {
+    const url = new URL(input);
+    if (url.pathname.endsWith('esearch.fcgi')) return Response.json({ esearchresult: { idlist: ['1', '2', '3'] } });
+    if (url.hostname === 'icite.od.nih.gov') return Response.json({ data: [] });
+    const ids = url.searchParams.get('id');
+    requests.push(ids);
+    if (ids.includes('2')) return new Response('oversized', { headers: { 'content-length': String(4 * 1024 * 1024 + 1) } });
+    return new Response(`<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>${ids}</PMID><Article><ArticleTitle>Study ${ids}</ArticleTitle><Abstract><AbstractText>Trial record</AbstractText></Abstract></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>`);
+  });
+  const papers = await runPubmedQuery('trial', 3, {});
+  assert.deepEqual(requests, ['1,2,3', '1,2', '1', '2', '3']);
+  assert.deepEqual(papers.map(paper => paper.pmid), ['1', '3']);
+});
+
+test('oversized chunked PMC responses cancel once and retain the abstract', async t => {
+  const { getPubmedFullText } = require('src/research/pubmed');
+  let cancelled = false;
+  let calls = 0;
+  const chunk = new Uint8Array(1024 * 1024);
+  t.mock.method(global, 'fetch', async () => {
+    calls++;
+    return new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(chunk); },
+      cancel() { cancelled = true; },
+    }));
+  });
+  const paper = await getPubmedFullText({ pmcid: 'PMC1', text: 'Original abstract' }, {});
+  assert.equal(paper.text, 'Original abstract');
+  assert.equal(paper.full_text_retrieved, false);
+  assert.equal(calls, 1);
+  assert.equal(cancelled, true);
+});

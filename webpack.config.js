@@ -205,9 +205,6 @@ const pluginConfig = Object.assign({}, baseConfig, {
 		// JSON files can also be required from scripts so we include this.
 		// https://github.com/joplin/plugin-bibtex/pull/2
 		extensions: ['.js', '.tsx', '.ts', '.json'],
-		fallback: {
-			"crypto": require.resolve("crypto-browserify"),
-		},
 	},
 	output: {
 		filename: 'index.js',
@@ -276,7 +273,6 @@ const extraScriptConfig = {
 		},
 		fallback: {
 			...moduleFallback,
-			"crypto": require.resolve("crypto-browserify"),
 		},
 		extensions: ['.js', '.tsx', '.ts', '.json'],
 	},
@@ -308,7 +304,6 @@ const createArchiveConfig = {
 	resolve: {
 		fallback: {
 			"assert": require.resolve("assert/"),
-			"crypto": require.resolve("crypto-browserify"),
 			"util": require.resolve("util/"),
 			"stream": require.resolve("stream-browserify"),
 			"http": require.resolve("stream-http"),

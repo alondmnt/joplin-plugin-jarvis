@@ -1,3 +1,4 @@
+import { escapeHtml } from './html';
 import joplin from 'api';
 import { SettingItemType } from 'api/types';
 import prompts = require('../assets/prompts.json');
@@ -196,12 +197,8 @@ const tags_prompt = {
 export function parse_dropdown_json(json: any, selected?: string): string {
   let options = '';
   for (let [key, value] of Object.entries(json)) {
-    // add "selected" if value equals selected
-    if (selected && value == selected) {
-      options += `<option value="${value}" selected>${key}</option>`;
-    } else {
-      options += `<option value="${value}">${key}</option>`;
-    }
+    const selectedAttribute = selected && value === selected ? ' selected' : '';
+    options += `<option value="${escapeHtml(String(value))}"${selectedAttribute}>${escapeHtml(key)}</option>`;
   }
   return options;
 }

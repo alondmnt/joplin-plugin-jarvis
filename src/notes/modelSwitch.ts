@@ -1,3 +1,4 @@
+import { escapeHtml } from '../ux/html';
 import joplin from 'api';
 import { getLogger } from '../utils/logger';
 import type { JarvisSettings } from '../ux/settings';
@@ -60,18 +61,6 @@ export function resolve_embedding_model_id(settings: NotesModelConfig | null | u
 }
 
 /**
- * Escape HTML special characters so generated dialog markup cannot break rendering or execute scripts.
- */
-function escape_html(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-/**
  * Convert a coverage ratio to an integer percentage while clamping to the 0–100 range.
  */
 export function coverage_ratio_to_percent(ratio: number): number {
@@ -92,8 +81,8 @@ export function build_model_switch_dialog_html(stats: ModelCoverageStats, modelI
   return `
     <form name="jarvisModelSwitch">
       <div id="jarvis-model-switch" class="jarvis-dialog">
-        <h3>${escape_html(headline)}</h3>
-        <p>${escape_html(summary)}</p>
+        <h3>${escapeHtml(headline)}</h3>
+        <p>${escapeHtml(summary)}</p>
       </div>
     </form>
   `;
