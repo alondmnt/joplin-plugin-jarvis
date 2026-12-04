@@ -161,13 +161,17 @@ test('editor preview scopes a long turn before trimming model input', async () =
     return { id, title: id, body: bodies[id] };
   };
   for (const directive of [`Notes: ${a}`, 'Search: notebook:Trial']) {
-    text = `User: Notes: ${b}\nAssistant: Previous answer\nUser: ${directive}\nEARLY-MARKER ${'ordinary words '.repeat(40)}final question`;
+    text = `User: Notes: ${b}\nAssistant: Previous answer\nHeading\n===\n${'old text '.repeat(36)}\nUser: ${directive}\nEARLY-MARKER ${'ordinary words '.repeat(40)}final question`;
     sent = undefined;
     await chat_with_notes(model, gen, 'panel', true);
     assert.match(sent, /amber source/);
     assert.match(sent, /final question/);
     assert.doesNotMatch(sent, /cobalt source|EARLY-MARKER/);
   }
+  text = `User: Notes: ${a}\nUser: ${'ordinary words '.repeat(40)}final question`;
+  await chat_with_notes(model, gen, 'panel', true);
+  assert.match(sent, /amber source/);
+  assert.match(sent, /cobalt source/);
   assert.ok(panelHtml.includes(a));
   text = 'User: Notes: invalid';
   sent = undefined;

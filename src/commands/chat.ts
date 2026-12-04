@@ -4,7 +4,7 @@ import { BlockEmbedding, NoteEmbedding, extract_blocks_links, extract_blocks_tex
 import { read_user_data_embeddings } from '../notes/userDataReader';
 import { update_panel } from '../ux/panel';
 import { get_settings, JarvisSettings, ref_notes_prefix, search_notes_cmd, user_notes_cmd, context_cmd, notcontext_cmd } from '../ux/settings';
-import { split_by_tokens, preprocess_query, clearObjectReferences, stripJarvisBlocks, neutralize_chat_fences } from '../utils';
+import { split_by_tokens, escape_regex, preprocess_query, clearObjectReferences, stripJarvisBlocks, neutralize_chat_fences } from '../utils';
 import { decompose_query } from '../notes/queryDecomposition';
 import { keyword_rerank } from '../notes/hybridSearch';
 import { get_note_filter, get_excluded_note_ids_by_tags } from '../notes/noteHelpers';
@@ -189,14 +189,13 @@ async function run_notes_chat_pipeline(
 
   // the editor command reads the prompt from the note itself, so it requires
   // one; the panel path (history provided) ignores the editor note entirely
-  const require_note = history === undefined;
   // Phase timing for #92: a collection query is retrieval (which includes the
   // decomposition completion) plus the answer call, and it is not obvious from
   // the outside which dominates on a large corpus. Timed unconditionally - two
   // Date.now() calls - and only logged under debug mode.
   const retrieval_start = Date.now();
   const [prompt, nearest] = await get_chat_prompt_and_notes(
-    model_embed, model_gen, settings, prompt_override_for_retrieval, require_note, opts);
+    model_embed, model_gen, settings, prompt_override_for_retrieval, history === undefined ? undefined : prompt_text, opts);
   const retrieval_ms = Date.now() - retrieval_start;
   if (!nearest.length || nearest[0].embeddings.length === 0) {
     return null;
@@ -307,7 +306,7 @@ async function get_chat_prompt_and_notes(
   model_gen: TextGenerationModel,
   settings: JarvisSettings,
   source_prompt: string,
-  require_note: boolean = true,
+  panelPrompt?: string,
   opts?: ModelCallOptions,
 ):
     Promise<[NotesChatPrompt, NoteEmbedding[]]> {
@@ -315,6 +314,7 @@ async function get_chat_prompt_and_notes(
   // the stub keeps the query embedding free of the note's title and tags,
   // lets the open note appear in results, and drops its global jarvis
   // commands (markup_language 1 = markdown)
+  const require_note = panelPrompt === undefined;
   let note = require_note ? await joplin.workspace.selectedNote() : null;
   if (!note) {
     if (require_note) {
@@ -324,7 +324,8 @@ async function get_chat_prompt_and_notes(
   }
   try {
     const history = require_note ? trim_chat_history(source_prompt, model_gen) : source_prompt;
-    const prompt = get_notes_prompt(history, note, model_gen, source_prompt);
+    const scopeTurn = require_note ? editor_user_turn(source_prompt, model_gen) : panelPrompt;
+    const prompt = get_notes_prompt(history, note, model_gen, scopeTurn);
 
     // An absent directive permits a corpus search. An empty explicit scope has no candidates.
     const allowedIds = prompt.notes;
@@ -498,23 +499,32 @@ function strip_reference_links(text: string): string {
   return text.replace(/^\[\d+\]:.*$/gm, '').replace(new RegExp('^' + ref_notes_prefix + '.*$', 'gm'), '');
 }
 
-/** Return the last user turn only when it is the current turn. */
-function current_user_turn(text: string, model: TextGenerationModel): string {
-  const chat = model._parse_chat(text);
-  const last = chat[chat.length - 1];
-  return last?.role === 'user' ? last.content : '';
+/** Find the latest labelled editor turn before truncation or provider-specific role merging. */
+function editor_user_turn(text: string, model: TextGenerationModel): string {
+  const user = escape_regex(model.user_prefix);
+  const assistant = escape_regex(model.model_prefix);
+  const userStart = user && new RegExp('^' + user);
+  const assistantStart = assistant && new RegExp('^' + assistant);
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trimStart();
+    if (userStart && userStart.test(line)) {
+      lines[i] = line.replace(userStart, '').trimStart();
+      return lines.slice(i).join('\n');
+    }
+    if (assistantStart && assistantStart.test(line)) return '';
+  }
+  return text; // A new editor chat starts with an unlabelled user turn.
 }
 
-function get_notes_prompt(prompt: string, note: any, model_gen: TextGenerationModel, fullHistory: string):
+function get_notes_prompt(prompt: string, note: any, model_gen: TextGenerationModel, scopeTurn: string):
     NotesChatPrompt {
   const commands = get_global_commands(note.body);
   note.body = stripJarvisBlocks(note.body);
-
-  // Resolve scope from the complete turn even if its first lines exceed the memory budget.
-  const truncated = prompt !== fullHistory;
   prompt = strip_reference_links(prompt);
-  const last_user_prompt = current_user_turn(prompt, model_gen);
-  const scopeTurn = truncated ? current_user_turn(strip_reference_links(fullHistory), model_gen) : last_user_prompt;
+  const chat = model_gen._parse_chat(prompt);
+  const last = chat[chat.length - 1];
+  const last_user_prompt = last?.role === 'user' ? last.content : '';
 
   // (user input) parse lines that start with {search_notes_prefix}, and strip them from the prompt
   let search = commands[search_notes_cmd.slice(0, -1).toLocaleLowerCase()];  // last search string
