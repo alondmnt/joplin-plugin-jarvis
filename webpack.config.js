@@ -121,13 +121,13 @@ function createPluginArchive(sourceDir, destPath) {
 	if (!distFiles.length) throw new Error('Plugin archive was not created because the "dist" directory is empty');
 	fs.removeSync(destPath);
 
-	tar.create(
+	// The release metadata hashes the archive immediately after this call.
+	tar.createSync(
 		{
 			strict: true,
 			portable: true,
 			file: destPath,
 			cwd: sourceDir,
-			sync: true,
 		},
 		distFiles
 	);

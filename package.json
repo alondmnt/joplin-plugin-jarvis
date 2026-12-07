@@ -28,7 +28,7 @@
     "glob": "^7.1.6",
     "jsdom": "^29.1.1",
     "on-build-webpack": "^0.1.0",
-    "tar": "^6.0.5",
+    "tar": "^8.0.2",
     "ts-loader": "^7.0.5",
     "turndown-plugin-gfm": "^1.0.2",
     "typescript": "^5.1.3",
