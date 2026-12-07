@@ -14,7 +14,6 @@ const CopyPlugin = require('copy-webpack-plugin');
 const { glob } = require('glob');
 const { execSync } = require('child_process');
 const tar = require('tar');
-const { RawSource } = require('webpack-sources');
 
 const rootDir = path.resolve(__dirname);
 const userConfigFilename = './plugin.config.json';

@@ -23,7 +23,7 @@
     "@types/turndown": "^5.0.5",
     "babel-loader": "^9.1.2",
     "chalk": "^4.1.0",
-    "copy-webpack-plugin": "^6.1.0",
+    "copy-webpack-plugin": "^14.0.0",
     "fs-extra": "^9.0.1",
     "glob": "^7.1.6",
     "jsdom": "^29.1.1",
