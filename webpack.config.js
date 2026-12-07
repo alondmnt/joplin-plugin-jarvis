@@ -11,7 +11,7 @@ const crypto = require('crypto');
 const fs = require('fs-extra');
 const chalk = require('chalk');
 const CopyPlugin = require('copy-webpack-plugin');
-const { glob } = require('glob');
+const { globSync } = require('node:fs');
 const { execSync } = require('child_process');
 const tar = require('tar');
 
@@ -114,9 +114,11 @@ function readManifest(manifestPath) {
 	return output;
 }
 
+/** Package the visible build outputs in stable archive order. */
 function createPluginArchive(sourceDir, destPath) {
-	const distFiles = glob.sync(`${sourceDir}/**/*`, { nodir: true })
-		.map(f => f.substr(sourceDir.length + 1));
+	const distFiles = globSync('**/*', { cwd: sourceDir })
+		.filter(file => !fs.statSync(path.join(sourceDir, file), { throwIfNoEntry: false })?.isDirectory())
+		.sort((a, b) => a.localeCompare(b, 'en'));
 
 	if (!distFiles.length) throw new Error('Plugin archive was not created because the "dist" directory is empty');
 	fs.removeSync(destPath);
