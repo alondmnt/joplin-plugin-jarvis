@@ -8,6 +8,7 @@ import { getLogger } from '../utils/logger';
 import type { JarvisSettings } from '../ux/settings';
 
 const log = getLogger();
+const exclusionTags = ['jarvis-exclude', 'exclude.from.jarvis'];
 const ocrMergedFlag = Symbol('ocrTextMerged');
 
 /**
@@ -26,71 +27,32 @@ export async function get_note_tags(noteId: string): Promise<string[]> {
   }
 }
 
-// Cache for exclusion tag reverse-lookup (cleared per batch)
-let excludedNoteIdsCache: Set<string> | null = null;
+/** Resolve exact tag IDs using Joplin's case-insensitive tag names. */
+export async function find_tag_ids(title: string): Promise<string[]> {
+  const result = await joplin.data.get(['search'], { type: 'tag', query: title, fields: ['id', 'title'] });
+  return result.items.filter(tag => tag.title.toLowerCase() === title.toLowerCase()).map(tag => tag.id);
+}
 
-/**
- * Get all note IDs with exclusion tags via reverse-lookup.
- * Uses pagination to get all results. Cached per batch.
- */
+/** Read one complete exclusion snapshot. A failed page rejects the entire lookup. */
 export async function get_excluded_note_ids_by_tags(): Promise<Set<string>> {
-  if (excludedNoteIdsCache) {
-    return excludedNoteIdsCache;
-  }
-
   const excludedIds = new Set<string>();
-  const exclusionTags = ['jarvis-exclude', 'exclude.from.jarvis'];
-
-  for (const tagTitle of exclusionTags) {
-    try {
-      // Search for tag by title using query parameter (same pattern as catalog.ts:571)
-      const tagSearchResponse = await joplin.data.get(['tags'], {
-        query: tagTitle,
-        fields: ['id', 'title'],
-      });
-
-      // Find exact title match (query may return partial matches)
-      const tag = tagSearchResponse.items?.find((t: any) => t.title === tagTitle);
-      clearApiResponse(tagSearchResponse);
-
-      if (!tag?.id) {
-        // Tag doesn't exist
-        continue;
-      }
-
-      // Fetch all notes with this tag ID (paginated)
+  for (const title of exclusionTags) {
+    for (const tagId of await find_tag_ids(title)) {
       let page = 1;
       while (true) {
-        const notesResponse = await joplin.data.get(['tags', tag.id, 'notes'], {
-          fields: ['id'],
-          page,
-          limit: 100,
-        });
-
-        for (const note of notesResponse.items) {
-          excludedIds.add(note.id);
-        }
-
-        const hasMore = notesResponse.has_more;
-        clearApiResponse(notesResponse);
-
-        if (!hasMore) break;
+        const notes = await joplin.data.get(['tags', tagId, 'notes'], { fields: ['id'], page, limit: 100 });
+        for (const note of notes.items) excludedIds.add(note.id);
+        if (!notes.has_more) break;
         page++;
       }
-    } catch (error) {
-      // Tag doesn't exist or fetch failed - continue silently
     }
   }
-
-  excludedNoteIdsCache = excludedIds;
   return excludedIds;
 }
 
-/**
- * Clear cached excluded note IDs (call between batches)
- */
-export function clear_excluded_note_ids_cache(): void {
-  excludedNoteIdsCache = null;
+/** Restrict scoring to the request scope using its exclusion snapshot. */
+export function get_note_filter(excluded: ReadonlySet<string>, allowedIds?: ReadonlySet<string>): (id: string) => boolean {
+  return id => !excluded.has(id) && (!allowedIds || allowedIds.has(id));
 }
 
 /**
@@ -164,7 +126,7 @@ export function should_exclude_note(
   note: { id?: string; parent_id?: string; is_conflict?: boolean; deleted_time?: number },
   noteTags?: string[] | null,
   settings?: JarvisSettings | null,
-  options: { checkDeleted?: boolean; checkTags?: boolean; excludedByTag?: Set<string> } = {}
+  options: { checkDeleted?: boolean; checkTags?: boolean; excludedByTag?: ReadonlySet<string> } = {}
 ): { excluded: boolean; reason?: ExclusionReason } {
   const { checkDeleted = false, checkTags = true, excludedByTag } = options;
 
@@ -190,7 +152,7 @@ export function should_exclude_note(
     }
 
     // Fall back to checking tags array (for compatibility with other flows)
-    if (tags.includes('jarvis-exclude') || tags.includes('exclude.from.jarvis')) {
+    if (tags.some(title => exclusionTags.includes(title.toLowerCase()))) {
       return { excluded: true, reason: 'tag' };
     }
   }

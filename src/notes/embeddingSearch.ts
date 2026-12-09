@@ -15,7 +15,7 @@ import { update_progress_bar } from '../ux/panel';
 import { quantize_vector_to_q8, cosine_similarity_q8 } from './q8';
 import { TopKHeap } from './topK';
 import { SimpleCorpusCache } from './embeddingCache';
-import { get_excluded_note_ids_by_tags, should_exclude_note } from './noteHelpers';
+import { get_note_filter, get_excluded_note_ids_by_tags, should_exclude_note } from './noteHelpers';
 import { calc_mean_embedding, calc_mean_embedding_float32, calc_links_embedding, calc_similarity } from './embeddingHelpers';
 import { ensure_model_error, promptEmbeddingError, MAX_EMBEDDING_RETRIES } from './embeddingUpdate';
 import type { BlockEmbedding, NoteEmbedding } from './embeddings';
@@ -77,8 +77,8 @@ function resolve_search_tuning(settings: JarvisSettings): SearchTuning {
 async function get_candidate_note_ids(
   settings: JarvisSettings,
   current_id: string,
+  excludedByTag: ReadonlySet<string>,
 ): Promise<Set<string>> {
-  const excludedByTag = await get_excluded_note_ids_by_tags();
   const allNoteIds = new Set<string>();
   let page = 1;
 
@@ -138,13 +138,14 @@ async function validate_cache_quality_if_debug(
   queryVector: Float32Array,
   userDataStore: UserDataEmbStore,
   current_id: string,
+  excludedByTag: ReadonlySet<string>,
 ): Promise<void> {
   if (!settings.notes_debug_mode) {
     return; // Skip validation in production
   }
 
   // Reuse get_candidate_note_ids() - no duplication!
-  const candidateIds = await get_candidate_note_ids(settings, current_id);
+  const candidateIds = await get_candidate_note_ids(settings, current_id, excludedByTag);
 
   const { validate_and_report } = await import('./cacheValidator');
   await validate_and_report(
@@ -158,10 +159,14 @@ async function validate_cache_quality_if_debug(
 }
 
 export async function find_nearest_notes(embeddings: BlockEmbedding[], current_id: string, markup_language: number, current_title: string, query: string,
-    model: TextEmbeddingModel, settings: JarvisSettings, return_grouped_notes: boolean=true, panel?: string, isUpdateInProgress: boolean=false, abortController?: AbortController,
-    headless: boolean=false):
-    Promise<NoteEmbedding[]> {
-
+    model: TextEmbeddingModel, settings: JarvisSettings, options: {
+      return_grouped_notes?: boolean; panel?: string; isUpdateInProgress?: boolean;
+      abortController?: AbortController; headless?: boolean;
+      excludedByTag?: ReadonlySet<string>; allowedIds?: ReadonlySet<string>;
+    } = {}): Promise<NoteEmbedding[]> {
+  const { return_grouped_notes = true, panel, isUpdateInProgress, abortController, headless } = options;
+  const excludedByTag = options.excludedByTag ?? await get_excluded_note_ids_by_tags();
+  const eligible = get_note_filter(excludedByTag, options.allowedIds);
   let searchStartTime = 0;  // Will be set right before cache search starts
   let combinedEmbeddings = embeddings;
 
@@ -302,7 +307,7 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
           // Normal search-triggered build (only if no update running)
 
           // Fetch candidate notes (non-excluded notes with embeddings)
-          const candidateIds = await get_candidate_note_ids(settings, current_id);
+          const candidateIds = await get_candidate_note_ids(settings, current_id, excludedByTag);
 
           if (settings.notes_debug_mode) {
             const estimatedBlocks = candidateIds.size * 10;
@@ -340,7 +345,7 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
       const effectiveCapacity = return_grouped_notes ? heapCapacity : heapCapacity * 4;
       const queryQ8 = quantize_vector_to_q8(rep_embedding);
       const cacheSearchStart = Date.now();
-      const userBlocks = cache.search(queryQ8, effectiveCapacity, settings.notes_min_similarity);
+      const userBlocks = cache.search(queryQ8, effectiveCapacity, settings.notes_min_similarity, eligible);
       const cacheSearchMs = Date.now() - cacheSearchStart;
 
       if (settings.notes_debug_mode) {
@@ -365,7 +370,8 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
         model,
         rep_embedding,
         userDataStore,
-        current_id
+        current_id,
+        excludedByTag
       );
 
       // Replace legacy blocks with cache results
@@ -379,6 +385,8 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
       // Skip to final processing
     }
   }
+
+  combinedEmbeddings = combinedEmbeddings.filter(block => eligible(block.id));
 
   // include links in the representation of the query using the updated candidate pool
   if (settings.notes_include_links) {

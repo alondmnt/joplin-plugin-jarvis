@@ -1,3 +1,4 @@
+import { escapeHtml } from './html';
 import joplin from 'api';
 import { NoteEmbedding } from '../notes/embeddings';
 import { JarvisSettings } from './settings';
@@ -24,7 +25,7 @@ export async function register_panel(panel: string, settings: JarvisSettings, mo
   }
   await joplin.views.panels.addScript(panel, 'ux/webview.css');
   await joplin.views.panels.addScript(panel, 'ux/webview.js');
-  await joplin.views.panels.setHtml(panel, `<div class="container"><p class="jarvis-semantic-title">${settings.notes_panel_title}</p><p>${model_str}</p></div>`);
+  await joplin.views.panels.setHtml(panel, `<div class="container"><p class="jarvis-semantic-title">${escapeHtml(settings.notes_panel_title)}</p><p>${escapeHtml(model_str)}</p></div>`);
 }
 
 export async function update_panel(
@@ -40,31 +41,31 @@ export async function update_panel(
 
   // Capacity warning message (shown when library exceeds 80% of limit)
   const warningHtml = capacityWarning
-    ? `<p class="jarvis-capacity-warning">Library at ${capacityWarning.percentage}%. Exclude folders in settings.</p>`
+    ? `<p class="jarvis-capacity-warning">Library at ${escapeHtml(capacityWarning.percentage)}%. Exclude folders in settings.</p>`
     : '';
 
   // Optional message (e.g., for excluded notes)
   const messageHtml = message
-    ? `<p class="jarvis-panel-message">${message}</p>`
+    ? `<p class="jarvis-panel-message">${escapeHtml(message)}</p>`
     : '';
 
   await joplin.views.panels.setHtml(panel, `
   <html>
   <style>
-  ${settings.notes_panel_user_style}
+  ${(settings.notes_panel_user_style ?? '').replace(/<(?=\/style[\s/>])/gi, '\\3c ')}
   </style>
   <div class="container">
-    <p class="jarvis-semantic-title">${settings.notes_panel_title}</p>
+    <p class="jarvis-semantic-title">${escapeHtml(settings.notes_panel_title)}</p>
     ${search_box}
     ${messageHtml}
     ${(await Promise.all(nearest)).map((n) => `
     <details ${n.title === "Chat context" ? "open" : ""}>
       <summary class="jarvis-semantic-note">
-      <a class="jarvis-semantic-note" href="#" data-note="${n.id}" data-line="0">${n.title}</a></summary>
+      <a class="jarvis-semantic-note" href="#" data-note="${escapeHtml(n.id)}" data-line="0">${escapeHtml(n.title)}</a></summary>
       <div class="jarvis-semantic-section" >
       ${n.embeddings.map((embd) => `
-        <a class="jarvis-semantic-section" href="#" data-note="${embd.id}" data-line="${embd.line}">
-        (${(100 * embd.similarity).toFixed(0)}) L${String(embd.line).padStart(4, '0')}: ${embd.title}
+        <a class="jarvis-semantic-section" href="#" data-note="${escapeHtml(embd.id)}" data-line="${escapeHtml(embd.line)}">
+        (${(100 * embd.similarity).toFixed(0)}) L${escapeHtml(String(embd.line).padStart(4, '0'))}: ${escapeHtml(embd.title)}
         </a><br>
       `).join('')}
       </div>
@@ -83,18 +84,18 @@ export async function update_progress_bar(
   stage?: string
 ) {
   const mainMessage = 'Updating note database...';
-  const stageMessage = stage ? `<p class="jarvis-semantic-note" style="font-style: italic; opacity: 0.8;">${stage}</p>` : '';
+  const stageMessage = stage ? `<p class="jarvis-semantic-note" style="font-style: italic; opacity: 0.8;">${escapeHtml(stage)}</p>` : '';
 
   // Show progress label
-  const progressLabel = `Total notes processed: ${processed} / ${total}`;
+  const progressLabel = `Total notes processed: ${escapeHtml(processed)} / ${escapeHtml(total)}`;
   
   await joplin.views.panels.setHtml(panel, `
   <html>
   <div class="container">
-    <p class="jarvis-semantic-title">${settings.notes_panel_title}</p>
+    <p class="jarvis-semantic-title">${escapeHtml(settings.notes_panel_title)}</p>
     <p class="jarvis-semantic-note">${mainMessage}</p>
     ${stageMessage}
-    <progress class="jarvis-semantic-progress" value="${processed}" max="${total}"></progress>
+    <progress class="jarvis-semantic-progress" value="${escapeHtml(processed)}" max="${escapeHtml(total)}"></progress>
     <p class="jarvis-semantic-note">${progressLabel}</p>
     <button class="jarvis-cancel-button">Cancel</button>
   </div>

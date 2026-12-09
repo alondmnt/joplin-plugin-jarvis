@@ -8,6 +8,7 @@
  */
 import { BlockEmbedding, NoteEmbedding, find_nearest_notes, group_by_notes, corpusCaches, userDataStore } from './embeddings';
 import { read_user_data_embeddings } from './userDataReader';
+import { get_note_filter, get_excluded_note_ids_by_tags } from './noteHelpers';
 import { keyword_rerank } from './hybridSearch';
 import { TextEmbeddingModel } from '../models/models';
 import { JarvisSettings } from '../ux/settings';
@@ -58,13 +59,14 @@ export function maxsim_search(
   cache: SimpleCorpusCache | undefined,
   exclude_id: string,
   settings: JarvisSettings,
+  eligible: (id: string) => boolean,
 ): BlockEmbedding[] {
   if (cache?.isBuilt()) {
     // userData: per-query cache search, keep max similarity per block
     const block_scores = new Map<string, BlockEmbedding>();
     for (const emb of query_embeddings) {
       const q8 = quantize_vector_to_q8(emb);
-      const results = cache.search(q8, settings.notes_max_hits * 4, settings.notes_min_similarity);
+      const results = cache.search(q8, settings.notes_max_hits * 4, settings.notes_min_similarity, eligible);
       for (const r of results) {
         if (r.id === exclude_id) { continue; }
         const key = `${r.id}:${r.line}`;
@@ -81,6 +83,7 @@ export function maxsim_search(
 
   if (pool.length > 0) {
     // legacy: Float32 MaxSim on in-memory pool
+    pool = pool.filter(block => eligible(block.id));
     maxsim_score(query_embeddings, pool, exclude_id);
     const filtered = pool.filter(b =>
       b.id !== exclude_id &&
@@ -104,6 +107,7 @@ export async function search_by_note(
   noteTitle: string,
   model: TextEmbeddingModel,
   settings: JarvisSettings,
+  excludedByTag?: ReadonlySet<string>,
 ): Promise<NoteEmbedding[] | null> {
   if (!settings.notes_multi_chunk_search) { return null; }
 
@@ -119,7 +123,8 @@ export async function search_by_note(
 
   const cache = corpusCaches.get(model.id);
   const scored = maxsim_search(
-    query_chunks.map(c => c.embedding), model.embeddings, cache, noteId, settings);
+    query_chunks.map(c => c.embedding), model.embeddings, cache, noteId, settings,
+    get_note_filter(excludedByTag ?? await get_excluded_note_ids_by_tags()));
   if (scored.length === 0) { return null; }
 
   const reranked = noteTitle
@@ -144,7 +149,7 @@ export async function search_by_query(
 ): Promise<NoteEmbedding[]> {
   const flat = await find_nearest_notes(
     model.embeddings, excludeId, 1, '', query,
-    model, settings, false, panel, isUpdateInProgress ?? false,
+    model, settings, { return_grouped_notes: false, panel, isUpdateInProgress },
   );
   if (flat.length === 0 || flat[0].embeddings.length === 0) { return flat; }
 

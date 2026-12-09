@@ -5,7 +5,7 @@ import { UserDataEmbStore } from './userDataStore';
 import { globalValidationTracker } from './validator';
 import { getLogger } from '../utils/logger';
 import { TextEmbeddingModel, TextGenerationModel, EmbeddingKind } from '../models/models';
-import { search_keywords, htmlToText, clearObjectReferences, stripJarvisBlocks } from '../utils';
+import { compile_search_keywords, htmlToText, clearObjectReferences, stripJarvisBlocks } from '../utils';
 import { QuantizedRowView } from './q8';
 import { append_ocr_text_to_body } from './noteHelpers';
 // Re-exported from other modules (preserved for backward compatibility)
@@ -265,8 +265,9 @@ function calc_line_number(note_body: string, block: string, sub: string): [numbe
 }
 
 export async function extract_blocks_text(embeddings: BlockEmbedding[],
-  model_gen: TextGenerationModel, max_length: number, search_query: string = ''):
+  model_gen: TextGenerationModel, max_length: number, search_query: string = '', allowedIds?: ReadonlySet<string>):
     Promise<[string, BlockEmbedding[]]> {
+  const matchesKeywords = compile_search_keywords(search_query);
   // phase 1: select blocks within token budget (relevance order)
   const selected_blocks: {embd: BlockEmbedding, text: string}[] = [];
   let token_sum = 0;
@@ -274,6 +275,7 @@ export async function extract_blocks_text(embeddings: BlockEmbedding[],
 
   for (let i = 0; i < embeddings.length; i++) {
     const embd_orig = embeddings[i];
+    if (allowedIds && !allowedIds.has(embd_orig.id)) continue;
     if (embd_orig.body_idx < 0) {
       log.debug(`extract_blocks_text: skipped ${embd_orig.id} : ${embd_orig.line} / ${embd_orig.title}`);
       continue;
@@ -301,7 +303,7 @@ export async function extract_blocks_text(embeddings: BlockEmbedding[],
       embd.title = note.title + title_separator + embd.title;
     }
 
-    if (search_query && !search_keywords(embd.title + '\n' + block_text, search_query)) {
+    if (!matchesKeywords(embd.title + '\n' + block_text)) {
       continue;
     }
 

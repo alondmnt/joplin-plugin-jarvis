@@ -11,10 +11,9 @@ const crypto = require('crypto');
 const fs = require('fs-extra');
 const chalk = require('chalk');
 const CopyPlugin = require('copy-webpack-plugin');
-const { glob } = require('glob');
+const { globSync } = require('node:fs');
 const { execSync } = require('child_process');
 const tar = require('tar');
-const { RawSource } = require('webpack-sources');
 
 const rootDir = path.resolve(__dirname);
 const userConfigFilename = './plugin.config.json';
@@ -115,20 +114,22 @@ function readManifest(manifestPath) {
 	return output;
 }
 
+/** Package the visible build outputs in stable archive order. */
 function createPluginArchive(sourceDir, destPath) {
-	const distFiles = glob.sync(`${sourceDir}/**/*`, { nodir: true })
-		.map(f => f.substr(sourceDir.length + 1));
+	const distFiles = globSync('**/*', { cwd: sourceDir })
+		.filter(file => !fs.statSync(path.join(sourceDir, file), { throwIfNoEntry: false })?.isDirectory())
+		.sort((a, b) => a.localeCompare(b, 'en'));
 
 	if (!distFiles.length) throw new Error('Plugin archive was not created because the "dist" directory is empty');
 	fs.removeSync(destPath);
 
-	tar.create(
+	// The release metadata hashes the archive immediately after this call.
+	tar.createSync(
 		{
 			strict: true,
 			portable: true,
 			file: destPath,
 			cwd: sourceDir,
-			sync: true,
 		},
 		distFiles
 	);
@@ -205,9 +206,6 @@ const pluginConfig = Object.assign({}, baseConfig, {
 		// JSON files can also be required from scripts so we include this.
 		// https://github.com/joplin/plugin-bibtex/pull/2
 		extensions: ['.js', '.tsx', '.ts', '.json'],
-		fallback: {
-			"crypto": require.resolve("crypto-browserify"),
-		},
 	},
 	output: {
 		filename: 'index.js',
@@ -276,7 +274,6 @@ const extraScriptConfig = {
 		},
 		fallback: {
 			...moduleFallback,
-			"crypto": require.resolve("crypto-browserify"),
 		},
 		extensions: ['.js', '.tsx', '.ts', '.json'],
 	},
@@ -308,7 +305,6 @@ const createArchiveConfig = {
 	resolve: {
 		fallback: {
 			"assert": require.resolve("assert/"),
-			"crypto": require.resolve("crypto-browserify"),
 			"util": require.resolve("util/"),
 			"stream": require.resolve("stream-browserify"),
 			"http": require.resolve("stream-http"),

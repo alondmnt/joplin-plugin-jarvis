@@ -11,7 +11,7 @@ import type { JarvisSettings } from '../ux/settings';
 import { getModelStats } from '../notes/modelStats';
 import { checkCapacityWarning, SimpleCorpusCache } from '../notes/embeddingCache';
 import { read_model_metadata } from '../notes/catalogMetadataStore';
-import { should_exclude_note } from '../notes/noteHelpers';
+import { get_excluded_note_ids_by_tags, should_exclude_note } from '../notes/noteHelpers';
 import { RELEASE_NOTES } from '../ux/release';
 
 /** Last sweep failure message; shown in related notes panel until next successful sweep. */
@@ -591,12 +591,10 @@ export async function find_notes(model: TextEmbeddingModel, panel: string, expli
 
   // Skip search for excluded notes on automatic triggers (respect user's exclusion intent).
   // Explicit triggers (e.g., toggle panel command) bypass this check.
+  const excludedByTag = await get_excluded_note_ids_by_tags();
   if (!explicit) {
-    const tagsResponse = await joplin.data.get(['notes', note.id, 'tags'], { fields: ['title'] });
-    const noteTags = tagsResponse.items?.map((t: any) => t.title) || [];
-    clearApiResponse(tagsResponse);
-    const exclusionResult = should_exclude_note(note, noteTags, settings,
-      { checkDeleted: true, checkTags: true });
+    const exclusionResult = should_exclude_note(note, null, settings,
+      { checkDeleted: true, excludedByTag });
     if (exclusionResult.excluded) {
       await update_panel(panel, [], settings, null,
         "Note excluded. Run 'Find related notes' to search anyway.");
@@ -618,11 +616,11 @@ export async function find_notes(model: TextEmbeddingModel, panel: string, expli
   // multi-chunk search: score each chunk of the current note independently
   // fall back to single-vector when user has selected specific text
   if (!selected || selected === note.body) {
-    nearest = await search_by_note(note.id, note.title, model, settings);
+    nearest = await search_by_note(note.id, note.title, model, settings, excludedByTag);
   }
   if (!nearest) {
     try {
-      nearest = await find_nearest_notes(model.embeddings, note.id, note.markup_language, note.title, selected, model, settings, true, panel, false, undefined, true);
+      nearest = await find_nearest_notes(model.embeddings, note.id, note.markup_language, note.title, selected, model, settings, { panel, headless: true, excludedByTag });
     } catch (error) {
       if (error instanceof ModelError) {
         await update_panel(panel, [], settings, null, error.message);

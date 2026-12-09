@@ -1,3 +1,4 @@
+import { escapeHtml } from '../ux/html';
 import joplin from 'api';
 import { DialogResult } from 'api/types';
 import { TextGenerationModel } from '../models/models';
@@ -45,7 +46,8 @@ export async function get_completion_params(
         </select>
       </div>
       <div>
-        <textarea name="prompt">${defaultPrompt}</textarea>
+        <textarea name="prompt">
+${escapeHtml(defaultPrompt)}</textarea>
       </div>
       <div>
         <label for="include_prompt">
@@ -99,7 +101,8 @@ async function edit_action(model_gen: TextGenerationModel, dialogHandle: string,
           <h3>Edit with Jarvis</h3>
           <div id="resultTextbox">
             <label for="result">${resultLabel}</label><br>
-            <textarea id="taresult" name="result">${resultValue}</textarea>
+            <textarea id="taresult" name="result">
+${escapeHtml(resultValue)}</textarea>
           </div>
           <div id="promptTextbox">
             <label for="prompt">Prompt</label><br>
@@ -129,11 +132,13 @@ async function edit_action(model_gen: TextGenerationModel, dialogHandle: string,
           <h3>Edit with Jarvis</h3>
           <div id="resultTextbox">
             <label for="result">${resultLabel}</label><br>
-            <textarea id="taresult" name="result">${resultValue}</textarea>
+            <textarea id="taresult" name="result">
+${escapeHtml(resultValue)}</textarea>
           </div>
           <div id="promptTextbox">
             <label for="prompt">Prompt</label><br>
-            <textarea id="taprompt" name="prompt" placeholder="How would you like Jarvis to edit?">${result.formData.ask.prompt}</textarea>
+            <textarea id="taprompt" name="prompt" placeholder="How would you like Jarvis to edit?">
+${escapeHtml(result.formData.ask.prompt)}</textarea>
             </div>
         </form>
       `);

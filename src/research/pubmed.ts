@@ -7,6 +7,14 @@ const PUBMED_API_BASE = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils';
 const PUBMED_MAX_SEARCH_PAGE = 100;
 const PUBMED_EFETCH_BATCH = 40;
 const PUBMED_TIMEOUT = 15000;
+// A batch contains up to 40 bibliographic records. A single PMC article can include long tables.
+const PUBMED_RECORD_BYTES = 4 * 1024 * 1024;
+const PMC_ARTICLE_BYTES = 8 * 1024 * 1024;
+/** Identifies a body that exceeded the byte limit and can be retried as smaller batches. */
+class XmlSizeLimitError extends RangeError {
+  constructor() { super('PubMed XML exceeds the response size limit'); }
+}
+
 const PUBMED_MAX_RETRIES = 2;
 const PUBMED_BACKOFF_BASE = 500;
 
@@ -90,8 +98,7 @@ async function fetchPubmedIds(query: string, maxResults: number, settings: Jarvi
     }
     const url = `${PUBMED_API_BASE}/esearch.fcgi?${params.toString()}`;
     try {
-      const response = await fetchWithRetry(url, { headers: { 'Accept': 'application/json' } });
-      const json = await response.json();
+      const json = await fetchWithRetry(url, 'application/json', response => response.json());
       const list: any[] = json?.esearchresult?.idlist || [];
       if (!Array.isArray(list) || list.length === 0) { break; }
       list.forEach((id) => {
@@ -114,8 +121,12 @@ async function fetchPubmedIds(query: string, maxResults: number, settings: Jarvi
 
 async function fetchPubmedRecords(pmids: string[], settings: JarvisSettings): Promise<PaperInfo[]> {
   const results: PaperInfo[] = [];
+  const batches: string[][] = [];
   for (let i = 0; i < pmids.length; i += PUBMED_EFETCH_BATCH) {
-    const batch = pmids.slice(i, i + PUBMED_EFETCH_BATCH);
+    batches.push(pmids.slice(i, i + PUBMED_EFETCH_BATCH));
+  }
+  while (batches.length) {
+    const batch = batches.shift();
     const params = new URLSearchParams({
       db: 'pubmed',
       id: batch.join(','),
@@ -126,8 +137,7 @@ async function fetchPubmedRecords(pmids: string[], settings: JarvisSettings): Pr
     }
     const url = `${PUBMED_API_BASE}/efetch.fcgi?${params.toString()}`;
     try {
-      const response = await fetchWithRetry(url, { headers: { 'Accept': 'application/xml' } });
-      const xml = await response.text();
+      const xml = await fetchWithRetry(url, 'application/xml', response => readXml(response, PUBMED_RECORD_BYTES));
       const parsed = pubmedXmlParser.parse(xml);
       const articles = toArray(parsed?.PubmedArticleSet?.PubmedArticle);
       articles.forEach((article: any) => {
@@ -137,7 +147,13 @@ async function fetchPubmedRecords(pmids: string[], settings: JarvisSettings): Pr
         }
       });
     } catch (error) {
-      console.debug('PUBMED FETCH ERROR', error);
+      if (error instanceof XmlSizeLimitError && batch.length > 1) {
+        // Keep result order and the usual delay between requests, including split batches.
+        const mid = Math.ceil(batch.length / 2);
+        batches.unshift(batch.slice(0, mid), batch.slice(mid));
+      } else {
+        console.debug('PUBMED FETCH ERROR', error);
+      }
     }
     await throttlePubmed(settings);
   }
@@ -152,8 +168,7 @@ async function fetchICiteCitations(pmids: string[]): Promise<Record<string, numb
     const params = new URLSearchParams({ pmids: batch.join(',') });
     const url = `https://icite.od.nih.gov/api/pubs?${params.toString()}`;
     try {
-      const response = await fetchWithRetry(url, { headers: { 'Accept': 'application/json' } });
-      const json = await response.json();
+      const json = await fetchWithRetry(url, 'application/json', response => response.json());
       const data: any[] = Array.isArray(json?.data) ? json.data : [];
       data.forEach((entry) => {
         const pmid = String(entry.pmid ?? '').trim();
@@ -171,31 +186,50 @@ async function fetchICiteCitations(pmids: string[]): Promise<Record<string, numb
   return result;
 }
 
-async function fetchWithRetry(url: string, options: RequestInit = {}, retries: number = PUBMED_MAX_RETRIES): Promise<Response> {
-  let attempt = 0;
-  while (attempt <= retries) {
+/** Bound the decoded response bytes before handing XML to the parser. */
+async function readXml(response: Response, limit: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new RangeError('PubMed XML streaming is unavailable');
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = '';
+  try {
+    if (Number(response.headers.get('content-length')) > limit) {
+      throw new XmlSizeLimitError();
+    }
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > limit) throw new XmlSizeLimitError();
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/** Apply the deadline to both response headers and the complete body on every attempt. */
+async function fetchWithRetry<T>(url: string, accept: string, read: (response: Response) => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
     try {
-      const response = await with_timeout(PUBMED_TIMEOUT, (signal) => fetch(url, { ...options, signal }));
-      if (response.ok) {
-        return response;
-      }
-
-      if ((response.status === 429 || response.status === 503) && attempt < retries) {
-        await delay(PUBMED_BACKOFF_BASE * (attempt + 1));
-        attempt += 1;
-        continue;
-      }
-
-      throw new Error(`PubMed request failed (${response.status})`);
+      return await with_timeout(PUBMED_TIMEOUT, async signal => {
+        const response = await fetch(url, { headers: { Accept: accept }, signal });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`PubMed request failed (${response.status})`);
+        }
+        return read(response);
+      });
     } catch (error) {
-      if (attempt >= retries) {
-        throw error;
-      }
+      // Retrying a response above the size limit just downloads the same bytes again.
+      if (error instanceof RangeError || attempt >= PUBMED_MAX_RETRIES) throw error;
       await delay(PUBMED_BACKOFF_BASE * (attempt + 1));
-      attempt += 1;
     }
   }
-  throw new Error('PubMed request failed');
 }
 
 async function throttlePubmed(settings: JarvisSettings): Promise<void> {
@@ -406,8 +440,7 @@ async function fetchPmcFullText(pmcid: string, settings: JarvisSettings): Promis
     params.set('api_key', settings.pubmed_api_key);
   }
   const url = `${PUBMED_API_BASE}/efetch.fcgi?${params.toString()}`;
-  const response = await fetchWithRetry(url, { headers: { 'Accept': 'application/xml' } });
-  const xml = await response.text();
+  const xml = await fetchWithRetry(url, 'application/xml', response => readXml(response, PMC_ARTICLE_BYTES));
   const parsed = pmcXmlParser.parse(xml);
   const articleSet = parsed?.['pmc-articleset'] ?? parsed?.pmcArticleset ?? parsed;
   const articleCandidate = articleSet?.article ?? articleSet?.Article ?? articleSet;

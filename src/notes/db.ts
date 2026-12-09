@@ -323,12 +323,13 @@ export async function delete_note_and_embeddings(db: any, note_id: string): Prom
     return;
   }
   const note_status = await get_note_status(db, note_id, '');
+  if (note_status.rowID === null) return;  // Already absent (common for excluded notes).
   return new Promise((resolve, reject) => {
     db.serialize(() => {
       db.run(`DELETE FROM notes WHERE note_id = ?`, [note_id], (err) => {
         if (err) {
           reject(err);
-        } else if (note_status.rowID !== null) {
+        } else {
           db.run(`DELETE FROM embeddings WHERE note_idx = ?`, [note_status.rowID], (err) => {
             if (err) {
               reject(err);
