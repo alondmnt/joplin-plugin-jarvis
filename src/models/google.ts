@@ -3,6 +3,11 @@ import { GoogleGenAI } from '@google/genai';
 import { ModelError, truncateErrorForDialog } from '../utils';
 import type { EmbedContext } from './models';
 
+/** Gemini 4 manages its own sampling for both chat and completion requests. */
+function samplingConfig(modelId: string, temperature: number, topP: number) {
+  return modelId.startsWith('gemini-4-') ? undefined : { temperature, topP };
+}
+
 // get the next response for a chat formatted *input prompt* from a *chat model*
 export async function query_chat(ai: GoogleGenAI, modelId: string, prompt: Array<{role: string; content: string;}>,
     temperature: number, top_p: number): Promise<string> {
@@ -20,10 +25,7 @@ export async function query_chat(ai: GoogleGenAI, modelId: string, prompt: Array
     const chat = ai.chats.create({
       model: modelId,
       history: messages.slice(0, -1),
-      config: {
-        temperature: temperature,
-        topP: top_p,
-      },
+      config: samplingConfig(modelId, temperature, top_p),
     });
 
     const response = await chat.sendMessage({
@@ -59,10 +61,7 @@ export async function query_completion(ai: GoogleGenAI, modelId: string, prompt:
     const response = await ai.models.generateContent({
       model: modelId,
       contents: prompt,
-      config: {
-        temperature: temperature,
-        topP: top_p,
-      },
+      config: samplingConfig(modelId, temperature, top_p),
     });
     const text = response.text;
     if (!text) {

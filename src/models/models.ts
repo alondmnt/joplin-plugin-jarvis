@@ -1559,7 +1559,11 @@ export class OpenAIGeneration extends TextGenerationModel {
     }
 
     // model params
-    if (model_id.startsWith('gpt-5')) {
+    // GPT-6 presets use provider defaults. Explicit sampling controls can fail the request.
+    if (settings.model.startsWith('gpt-6')) {
+      this.temperature = null;
+      this.top_p = null;
+    } else if (model_id.startsWith('gpt-5')) {
       this.temperature = 1
       this.top_p = null
     } else {
