@@ -55,3 +55,27 @@ test('GPT-6 presets omit sampling controls while custom endpoints keep them', as
   assert.equal(local.body.temperature, settings.temperature);
   assert.equal(local.body.top_p, settings.top_p);
 });
+
+test('Gemini chat and completion use the sampling controls supported by the selected model', async t => {
+  const requests = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    requests.push({ url: String(url), config: JSON.parse(options.body).generationConfig ?? {} });
+    return Response.json({ candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] } }] });
+  });
+  for (const id of ['gemini-4-carbon', 'gemini-3.5-flash-lite']) {
+    const model = await load_generation_model({ model: id, temperature: 0.6, top_p: 0.8 });
+    assert.equal(await model._chat([{ role: 'user', content: 'Hello' }]), 'ok');
+    assert.equal(await model._complete('Hello'), 'ok');
+    assert.equal(requests.length, 2);
+    for (const { url, config } of requests.splice(0)) {
+      assert.ok(url.includes(`/models/${id}:generateContent`));
+      if (id === 'gemini-4-carbon') {
+        assert.equal('temperature' in config, false);
+        assert.equal('topP' in config, false);
+      } else {
+        assert.equal(config.temperature, 0.3);
+        assert.equal(config.topP, 0.8);
+      }
+    }
+  }
+});
