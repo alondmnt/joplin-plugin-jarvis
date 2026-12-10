@@ -184,7 +184,7 @@ Jarvis has a built-in Gemini provider (select a `gemini-*` model under **Chat: M
 |---------|----------|-------|
 | Model: OpenAI API Key | No | Your Google AI Studio API key |
 | Chat: Model | No | (online) OpenAI or compatible: custom model |
-| Chat: OpenAI (or compatible) custom model ID | Yes | gemini-3.7-flash (or gemini-2.5-pro) |
+| Chat: OpenAI (or compatible) custom model ID | Yes | gemini-3.8-flash |
 | Chat: Custom model is a conversation model | Yes | Yes |
 | Chat: Custom model API endpoint | Yes | https://generativelanguage.googleapis.com/v1beta/openai/chat/completions |
 
