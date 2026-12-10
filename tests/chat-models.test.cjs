@@ -6,6 +6,27 @@ global.joplin = {
   views: { dialogs: { create: () => 'preview', showMessageBox: async () => 1 } },
 };
 const { load_generation_model } = require('src/models/models');
+const { register_settings } = require('src/ux/settings');
+
+test('the picker shows the saved legacy model only in the profile using it', async t => {
+  let savedModel = 'gpt-5.6-sol';
+  let metadata;
+  const settings = {
+    registerSection: async () => {},
+    registerSettings: async items => { metadata = items.model; },
+    value: async () => savedModel ?? metadata.value,
+  };
+  const originalSettings = global.joplin.settings;
+  global.joplin.settings = settings;
+  t.after(() => { global.joplin.settings = originalSettings; });
+  await register_settings();
+  assert.equal(metadata.options[savedModel], 'gpt-5.6-sol (previously selected)');
+  savedModel = undefined;
+  await register_settings();
+  assert.equal(metadata.value, 'gpt-6-luna');
+  assert.ok(metadata.options[metadata.value]);
+  assert.equal(metadata.options['gpt-5.6-sol'], undefined);
+});
 
 test('GPT-6 presets omit sampling controls while custom endpoints keep them', async t => {
   const requests = [];

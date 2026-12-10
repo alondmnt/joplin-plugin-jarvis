@@ -1271,6 +1271,16 @@ export async function register_settings() {
     },
   };
   await joplin.settings.registerSettings(settings);
+  // Joplin restores saved values during registration, even when a preset has left the list.
+  const savedModel = await joplin.settings.value('model');
+  if (typeof savedModel === 'string' && savedModel && !Object.prototype.hasOwnProperty.call(settings.model.options, savedModel)) {
+    await joplin.settings.registerSettings({
+      model: {
+        ...settings.model,
+        options: { ...settings.model.options, [savedModel]: `${savedModel} (previously selected)` },
+      },
+    });
+  }
   registeredSettingKeys = Object.keys(settings);
 }
 
