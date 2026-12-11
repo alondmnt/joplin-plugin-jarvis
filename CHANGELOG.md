@@ -3,7 +3,8 @@
 
 - improved: upgraded chat models - **OpenAI** (GPT-6 Luna, GPT-6.1 Terra, GPT-6.2 Sol and Astra), **Claude** (Haiku, Sonnet and Opus 5.5, Fable 5.2), **Gemini 4** (Hydrogen, Neon and Carbon)
   - the default chat model is now **gpt-6-luna**. If your saved model has left the list, the picker still shows it as `(previously selected)`
-- fixed: notes tagged `jarvis-exclude` or `exclude.from.jarvis` could turn up in **Related Notes** and **chat with your notes**. Jarvis checks both tags during indexing and search, including mixed-case tags and tags added after indexing
+- fixed: if you added `jarvis-exclude` or `exclude.from.jarvis` after a note was indexed, its excerpts could still appear in **Related Notes** and **chat with your notes**. Jarvis now checks the current tags before each search
+  - indexing could also miss an exclusion tag if its name had different capitalisation, it was beyond the first page of tags, or the tag lookup failed
   - the **Jarvis Database Catalog** now picks up its exclusion tag even if the tag already exists with different capitalisation
 - fixed: `Notes:` and `Search:` could fall back to the whole collection when nothing matched. Chat and preview now use only matching indexed notes, and an empty preview clears the previous results
   - in the editor, these directives apply to the current user turn, even when its first lines fall outside the chat memory window
