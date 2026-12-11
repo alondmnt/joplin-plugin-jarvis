@@ -1,3 +1,23 @@
+# [v0.15.0](https://github.com/alondmnt/joplin-plugin-jarvis/releases/tag/v0.15.0)
+*Unreleased*
+
+- improved: upgraded chat models - **OpenAI** (GPT-6 Luna, GPT-6.1 Terra, GPT-6.2 Sol and Astra), **Claude** (Haiku, Sonnet and Opus 5.5, Fable 5.2), **Gemini 4** (Hydrogen, Neon and Carbon)
+  - the default chat model is now **gpt-6-luna**. If your saved model has left the list, the picker still shows it as `(previously selected)`
+- fixed: notes tagged `jarvis-exclude` or `exclude.from.jarvis` could turn up in **Related Notes** and **chat with your notes**. Jarvis checks both tags during indexing and search, including mixed-case tags and tags added after indexing
+  - the **Jarvis Database Catalog** now picks up its exclusion tag even if the tag already exists with different capitalisation
+- fixed: `Notes:` and `Search:` could fall back to the whole collection when nothing matched. Chat and preview now use only matching indexed notes, and an empty preview clears the previous results
+  - in the editor, these directives apply to the current user turn, even when its first lines fall outside the chat memory window
+- fixed: punctuation in `Not Context:` text and `Search:` keywords could be read as a regular expression. Both now match literally (a trailing `*` still matches a prefix in an unquoted search term)
+- improved: remote images in the **chat panel** open on click. Linked images keep their original destination, and saving the chat preserves the image Markdown
+- fixed: note text containing HTML could be rendered as markup in Jarvis panels and dialogs
+- improved: research splits oversized PubMed batches so one large record doesn't cost you the other papers. If a PMC full-text response is too large, Jarvis keeps the abstract
+- improved: renamed **Chat: Jarvis prefix** and **Chat: User prefix** to **Chat: Assistant role label** and **Chat: User role label** to clarify how Jarvis recognises turns in a chat note
+- improved: updated the Markdown, HTML and XML parsers and pinned the release dependencies
+
+**Full Changelog**: https://github.com/alondmnt/joplin-plugin-jarvis/compare/v0.14.2...v0.15.0
+
+---
+
 # [v0.14.2](https://github.com/alondmnt/joplin-plugin-jarvis/releases/tag/v0.14.2)
 *Released on 2026-09-05T07:39:25Z*
 
