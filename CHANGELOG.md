@@ -1,7 +1,7 @@
 # [v0.15.0](https://github.com/alondmnt/joplin-plugin-jarvis/releases/tag/v0.15.0)
 *Unreleased*
 
-- improved: upgraded chat models - **OpenAI** (GPT-6 Luna, GPT-6.1 Terra, GPT-6.2 Sol and Astra), **Claude** (Haiku, Sonnet and Opus 5.5, Fable 5.2), **Gemini 4** (Hydrogen, Neon and Carbon)
+- improved: upgraded chat models - **OpenAI** (GPT-6 Luna, GPT-6.1 Terra, GPT-6.2 Sol and GPT-6.3 Astra), **Claude** (Haiku, Sonnet and Opus 5.5, Fable 5.2), **Gemini 4** (Hydrogen, Neon and Carbon)
   - the default chat model is now **gpt-6-luna**. If your saved model has left the list, the picker still shows it as `(previously selected)`
 - fixed: if you added `jarvis-exclude` or `exclude.from.jarvis` after a note was indexed, its excerpts could still appear in **Related Notes** and **chat with your notes**. Jarvis now checks the current tags before each search
   - indexing could also miss an exclusion tag if its name had different capitalisation, it was beyond the first page of tags, or the tag lookup failed

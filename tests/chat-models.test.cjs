@@ -35,7 +35,7 @@ test('GPT-6 presets omit sampling controls while custom endpoints keep them', as
     return Response.json({ choices: [{ message: { content: 'ok' } }] });
   });
   const settings = {
-    model: 'gpt-6.2-sol', chat_system_message: 'Be concise.', temperature: 0.3, top_p: 0.8,
+    model: 'gpt-6.3-astra', chat_system_message: 'Be concise.', temperature: 0.3, top_p: 0.8,
   };
   const custom = {
     ...settings, model: 'openai-custom', chat_openai_model_id: settings.model,

@@ -430,7 +430,7 @@ export async function register_settings() {
         'gpt-6-luna': 'GPT-6 Luna / OpenAI (1.05M context, 128K output)',
         'gpt-6.1-terra': 'GPT-6.1 Terra / OpenAI (1.05M context, 128K output)',
         'gpt-6.2-sol': 'GPT-6.2 Sol / OpenAI (1.05M context, 128K output)',
-        'gpt-6.2-astra': 'GPT-6.2 Astra / OpenAI (1.05M context, 128K output)',
+        'gpt-6.3-astra': 'GPT-6.3 Astra / OpenAI (1.05M context, 128K output)',
         'claude-haiku-5-5': 'Claude Haiku 5.5 / Anthropic (1M context, 128K output)',
         'claude-sonnet-5-5': 'Claude Sonnet 5.5 / Anthropic (1M context, 128K output)',
         'claude-opus-5-5': 'Claude Opus 5.5 / Anthropic (1M context, 128K output)',
