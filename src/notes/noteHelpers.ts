@@ -2,7 +2,7 @@
  * Note-level utilities for retrieving note metadata and content.
  */
 import joplin from 'api';
-import { clearApiResponse } from '../utils';
+import { clearApiResponse, clearObjectReferences } from '../utils';
 import { UserDataEmbStore } from './userDataStore';
 import { getLogger } from '../utils/logger';
 import type { JarvisSettings } from '../ux/settings';
@@ -53,6 +53,53 @@ export async function get_excluded_note_ids_by_tags(): Promise<Set<string>> {
 /** Restrict scoring to the request scope using its exclusion snapshot. */
 export function get_note_filter(excluded: ReadonlySet<string>, allowedIds?: ReadonlySet<string>): (id: string) => boolean {
   return id => !excluded.has(id) && (!allowedIds || allowedIds.has(id));
+}
+
+/** A partial or mismatched metadata response is not proof of eligibility. */
+export function is_currently_eligible_note(note: any, id: string, settings: JarvisSettings): boolean {
+  return note?.id === id && typeof note.parent_id === 'string' &&
+    !should_exclude_note(note, undefined, settings, { checkDeleted: true, checkTags: false }).excluded;
+}
+
+/**
+ * Resolve candidate note IDs against current metadata before their indexed
+ * blocks are used. Missing notes and metadata lookup failures fail closed so a
+ * stale embedding cannot bypass current privacy or lifecycle state.
+ */
+export async function get_currently_eligible_note_ids(
+  candidateIds: Iterable<string>,
+  excludedByTag: ReadonlySet<string>,
+  settings: JarvisSettings,
+  allowedIds?: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const eligible = get_note_filter(excludedByTag, allowedIds);
+  const ids = [...new Set(candidateIds)].filter(eligible);
+  const eligibleIds = new Set<string>();
+  const batchSize = 50;
+
+  for (let offset = 0; offset < ids.length; offset += batchSize) {
+    const batch = ids.slice(offset, offset + batchSize);
+    const results = await Promise.all(batch.map(async id => {
+      let noteResponse: any = null;
+      try {
+        noteResponse = await joplin.data.get(['notes', id], {
+          fields: ['id', 'parent_id', 'deleted_time', 'is_conflict'],
+        });
+        return is_currently_eligible_note(noteResponse, id, settings) ? id : null;
+      } catch (error) {
+        log.debug(`Failed to validate current metadata for note ${id}`, error);
+        return null;
+      } finally {
+        clearObjectReferences(noteResponse);
+      }
+    }));
+
+    for (const id of results) {
+      if (id) eligibleIds.add(id);
+    }
+  }
+
+  return eligibleIds;
 }
 
 /**

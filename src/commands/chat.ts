@@ -7,7 +7,7 @@ import { get_settings, JarvisSettings, ref_notes_prefix, search_notes_cmd, user_
 import { split_by_tokens, escape_regex, preprocess_query, clearObjectReferences, stripJarvisBlocks, neutralize_chat_fences } from '../utils';
 import { decompose_query } from '../notes/queryDecomposition';
 import { keyword_rerank } from '../notes/hybridSearch';
-import { get_note_filter, get_excluded_note_ids_by_tags } from '../notes/noteHelpers';
+import { get_note_filter, get_excluded_note_ids_by_tags, get_currently_eligible_note_ids } from '../notes/noteHelpers';
 import { maxsim_search } from '../notes/searchOrchestration';
 import { getLogger } from '../utils/logger';
 
@@ -17,6 +17,45 @@ export type PanelChatMessage = {
   role: 'user' | 'assistant';
   content: string;
 };
+
+const sharedNoteChatError = 'Chat with your notes is unavailable in shared notes to prevent private note content from being disclosed.';
+const changedNoteChatError = 'The selected note changed while Chat with your notes was running. Please try again.';
+
+/** Resolve the active editor note and fail closed across the sharing boundary. */
+async function get_private_editor_note(expectedNoteId?: string): Promise<any> {
+  const note = await joplin.workspace.selectedNote();
+  if (!note?.id) {
+    clearObjectReferences(note);
+    throw new Error('No note selected. Please open a note before using chat.');
+  }
+
+  let shareState: any = null;
+  try {
+    if (expectedNoteId && note.id !== expectedNoteId) {
+      throw new Error(changedNoteChatError);
+    }
+    shareState = await joplin.data.get(['notes', note.id], { fields: ['id', 'is_shared', 'share_id'] });
+    if (shareState?.id !== note.id) {
+      throw new Error(changedNoteChatError);
+    }
+    if (shareState.is_shared || shareState.share_id) {
+      throw new Error(sharedNoteChatError);
+    }
+    if (![0, false].includes(shareState.is_shared) || shareState.share_id !== '') {
+      throw new Error('Unable to verify the selected note is private.');
+    }
+    const selectedIds = await joplin.workspace.selectedNoteIds();
+    if (selectedIds.length !== 1 || selectedIds[0] !== note.id) {
+      throw new Error(changedNoteChatError);
+    }
+    return note;
+  } catch (error) {
+    clearObjectReferences(note);
+    throw error;
+  } finally {
+    clearObjectReferences(shareState);
+  }
+}
 
 /** Format panel chat history as note-style conversation text, using the same
  *  role prefixes (chat_prefix / chat_suffix) that the editor chat embeds in
@@ -45,22 +84,35 @@ export async function chat_with_jarvis(model_gen: TextGenerationModel) {
 export async function chat_with_notes(model_embed: TextEmbeddingModel, model_gen: TextGenerationModel, panel: string, preview: boolean=false) {
   if (model_embed.model === null) { return; }
 
-  const settings = await get_settings();
-  const prompt_text = await read_editor_chat();
-  if (!preview) { await replace_selection('\n\nGenerating notes response...'); }
-  const result = await run_notes_chat_pipeline(prompt_text, model_embed, model_gen, settings, undefined, preview);
-  if (!result) {
-    if (preview) {
-      await update_panel(panel, [], settings, null, 'No notes found.');
-    } else {
-      await replace_selection(settings.chat_prefix + 'No notes found. Perhaps try to rephrase your question, or start a new chat note for fresh context.' + settings.chat_suffix);
-    }
-    return;
-  }
+  const initialNote = await get_private_editor_note();
+  const destinationId = initialNote.id;
+  try {
+    const settings = await get_settings();
+    const prompt_text = await read_editor_chat(initialNote);
+    if (!preview) { await replace_selection('\n\nGenerating notes response...', destinationId); }
 
-  if (!preview) { await replace_selection(result.completion.replace(model_gen.user_prefix, `\n\n${result.note_links}${model_gen.user_prefix}`)); }
-  result.nearest[0].embeddings = result.selected_embd
-  await update_panel(panel, result.nearest, settings);
+    const result = await run_notes_chat_pipeline(
+      prompt_text, model_embed, model_gen, settings, undefined, preview, undefined, destinationId);
+    if (!result) {
+      if (preview) {
+        await update_panel(panel, [], settings, null, 'No notes found.');
+      } else {
+        await replace_selection(settings.chat_prefix + 'No notes found. Perhaps try to rephrase your question, or start a new chat note for fresh context.' + settings.chat_suffix, destinationId);
+      }
+      return;
+    }
+
+    if (!preview) {
+      await replace_selection(
+        result.completion.replace(model_gen.user_prefix, `\n\n${result.note_links}${model_gen.user_prefix}`),
+        destinationId,
+      );
+    }
+    result.nearest[0].embeddings = result.selected_embd
+    await update_panel(panel, result.nearest, settings);
+  } finally {
+    clearObjectReferences(initialNote);
+  }
 }
 
 export async function chat_with_notes_panel(
@@ -171,6 +223,7 @@ async function run_notes_chat_pipeline(
   history?: PanelChatMessage[],
   preview: boolean = false,
   opts?: ModelCallOptions,
+  editorNoteId?: string,
 ): Promise<NotesChatPipelineResult | null> {
   if (model_embed.model === null) {
     return null;
@@ -194,14 +247,15 @@ async function run_notes_chat_pipeline(
   // the outside which dominates on a large corpus. Timed unconditionally - two
   // Date.now() calls - and only logged under debug mode.
   const retrieval_start = Date.now();
-  const [prompt, nearest] = await get_chat_prompt_and_notes(
-    model_embed, model_gen, settings, prompt_override_for_retrieval, history === undefined ? undefined : prompt_text, opts);
+  const [prompt, nearest, eligibleIds] = await get_chat_prompt_and_notes(
+    model_embed, model_gen, settings, prompt_override_for_retrieval,
+    history === undefined ? undefined : prompt_text, opts, editorNoteId);
   const retrieval_ms = Date.now() - retrieval_start;
   if (!nearest.length || nearest[0].embeddings.length === 0) {
     return null;
   }
 
-  const [note_text, selected_embd] = await extract_blocks_text(nearest[0].embeddings, model_gen, model_gen.context_tokens, prompt.search, prompt.notes);
+  const [note_text, selected_embd] = await extract_blocks_text(nearest[0].embeddings, model_gen, model_gen.context_tokens, prompt.search, eligibleIds, settings);
   if (note_text === '') {
     return null;
   }
@@ -216,6 +270,7 @@ async function run_notes_chat_pipeline(
     ? format_as_note_chat(safe_history, settings)
     : prompt.prompt;
 
+  if (editorNoteId) clearObjectReferences(await get_private_editor_note(editorNoteId));
   const answer_start = Date.now();
   const completion = (await model_gen.chat(`
   ${neutralize_chat_fences(pipeline_prompt)}
@@ -263,7 +318,7 @@ type ParsedData = { [key: string]: string };
 const cmd_block_pattern: RegExp = /```jarvis[\s\S]*?```/gm;
 
 /** Read the complete editor conversation up to the cursor, including inline directives. */
-async function read_editor_chat(): Promise<string> {
+async function read_editor_chat(editorNote?: any): Promise<string> {
   // get cursor position
   const cursor = await joplin.commands.execute('editor.execCommand', {
     name: 'getCursor',
@@ -276,9 +331,9 @@ async function read_editor_chat(): Promise<string> {
   });
   if (typeof prompt !== 'string') {
     // rich text editor
-    const note = await joplin.workspace.selectedNote();
+    const note = editorNote ?? await joplin.workspace.selectedNote();
     prompt = note?.body ?? '';
-    clearObjectReferences(note);
+    if (!editorNote) clearObjectReferences(note);
   }
 
   // remove jarvis blocks (summary, links, command blocks)
@@ -308,14 +363,20 @@ async function get_chat_prompt_and_notes(
   source_prompt: string,
   panelPrompt?: string,
   opts?: ModelCallOptions,
+  editorNoteId?: string,
 ):
-    Promise<[NotesChatPrompt, NoteEmbedding[]]> {
+    Promise<[NotesChatPrompt, NoteEmbedding[], ReadonlySet<string>]> {
   // the panel collection chat ignores the editor's selected note entirely:
   // the stub keeps the query embedding free of the note's title and tags,
   // lets the open note appear in results, and drops its global jarvis
   // commands (markup_language 1 = markdown)
   const require_note = panelPrompt === undefined;
-  let note = require_note ? await joplin.workspace.selectedNote() : null;
+  let note: any = null;
+  if (require_note) {
+    if (!editorNoteId) throw new Error(changedNoteChatError);
+    // Re-read the bound destination immediately before any corpus retrieval.
+    note = await get_private_editor_note(editorNoteId);
+  }
   if (!note) {
     if (require_note) {
       throw new Error('No note selected. Please open a note before using chat.');
@@ -338,7 +399,7 @@ async function get_chat_prompt_and_notes(
         page++;
       }
     }
-    if (allowedIds?.size === 0) return [prompt, []];
+    if (allowedIds?.size === 0) return [prompt, [], new Set<string>()];
     const excludedByTag = await get_excluded_note_ids_by_tags();
     if (allowedIds) settings = { ...settings, notes_min_similarity: 0 };
 
@@ -392,7 +453,14 @@ async function get_chat_prompt_and_notes(
             log.info(`[Timing] sub-query embedding ${Date.now() - embed_start}ms (${sub_queries.length} queries)`);
           }
           const cache = corpusCaches.get(model_embed.id);
-          const scored = maxsim_search(query_embeddings, model_embed.embeddings, cache, note.id, settings, get_note_filter(excludedByTag));
+          let scored = maxsim_search(query_embeddings, model_embed.embeddings, cache, note.id, settings, get_note_filter(excludedByTag));
+          const eligibleIds = await get_currently_eligible_note_ids(
+            scored.map(block => block.id),
+            excludedByTag,
+            settings,
+            allowedIds,
+          );
+          scored = scored.filter(block => eligibleIds.has(block.id));
 
           if (scored.length > 0) {
             const keywords = sub_queries
@@ -450,6 +518,7 @@ async function get_chat_prompt_and_notes(
       }
     }
 
+    const eligibleIds = new Set(nearest[0].embeddings.map(block => block.id));
     let attached: Set<string> = new Set();
     let blocks: BlockEmbedding[] = [];
     for (const embd of nearest[0].embeddings) {
@@ -486,9 +555,8 @@ async function get_chat_prompt_and_notes(
       }
 
     }
-    nearest[0].embeddings = blocks;
-
-    return [prompt, nearest];
+    nearest[0].embeddings = blocks.filter(block => eligibleIds.has(block.id));
+    return [prompt, nearest, eligibleIds];
   } finally {
     clearObjectReferences(note);
   }
@@ -616,7 +684,10 @@ function get_global_commands(text: string): ParsedData {
   return parsed_data;
 }
 
-export async function replace_selection(text: string) {
+export async function replace_selection(text: string, expectedPrivateNoteId?: string) {
+  if (expectedPrivateNoteId) {
+    clearObjectReferences(await get_private_editor_note(expectedPrivateNoteId));
+  }
   try {
     await joplin.commands.execute('editor.execCommand', {
       name: 'jarvis.replaceSelectionAround',
@@ -631,6 +702,9 @@ export async function replace_selection(text: string) {
     // ignore and fall back to the generic command below
   }
   // fall back to the editor-agnostic command
+  if (expectedPrivateNoteId) {
+    clearObjectReferences(await get_private_editor_note(expectedPrivateNoteId));
+  }
   await joplin.commands.execute('replaceSelection', text);
 
   // wait for 0.5 sec for the note to update
@@ -643,7 +717,9 @@ export async function replace_selection(text: string) {
     '\n\nGenerating auto-completion....'
   ];
   if (!phrases.includes(text)) {
-    const note = await joplin.workspace.selectedNote();
+    const note = expectedPrivateNoteId
+      ? await get_private_editor_note(expectedPrivateNoteId)
+      : await joplin.workspace.selectedNote();
     try {
       let newBody = note.body
       for (const phrase of phrases) {
@@ -651,6 +727,9 @@ export async function replace_selection(text: string) {
       }
 
       await joplin.commands.execute('editor.setText', newBody);
+      if (expectedPrivateNoteId) {
+        clearObjectReferences(await get_private_editor_note(expectedPrivateNoteId));
+      }
       await joplin.data.put(['notes', note.id], null, { body: newBody });
     } finally {
       clearObjectReferences(note);

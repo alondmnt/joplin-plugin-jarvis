@@ -7,7 +7,7 @@ import { getLogger } from '../utils/logger';
 import { TextEmbeddingModel, TextGenerationModel, EmbeddingKind } from '../models/models';
 import { compile_search_keywords, htmlToText, clearObjectReferences, stripJarvisBlocks } from '../utils';
 import { QuantizedRowView } from './q8';
-import { append_ocr_text_to_body } from './noteHelpers';
+import { append_ocr_text_to_body, is_currently_eligible_note } from './noteHelpers';
 // Re-exported from other modules (preserved for backward compatibility)
 import { get_next_blocks, get_prev_blocks } from './blockOperations';
 import { get_note_tags } from './noteHelpers';
@@ -265,7 +265,7 @@ function calc_line_number(note_body: string, block: string, sub: string): [numbe
 }
 
 export async function extract_blocks_text(embeddings: BlockEmbedding[],
-  model_gen: TextGenerationModel, max_length: number, search_query: string = '', allowedIds?: ReadonlySet<string>):
+  model_gen: TextGenerationModel, max_length: number, search_query: string = '', allowedIds?: ReadonlySet<string>, settings?: JarvisSettings):
     Promise<[string, BlockEmbedding[]]> {
   const matchesKeywords = compile_search_keywords(search_query);
   // phase 1: select blocks within token budget (relevance order)
@@ -287,7 +287,11 @@ export async function extract_blocks_text(embeddings: BlockEmbedding[],
     } else {
       // Reconstruct the canonical body (same pipeline as indexing)
       try {
-        note = await joplin.data.get(['notes', embd_orig.id], { fields: ['id', 'title', 'body', 'markup_language'] });
+        note = await joplin.data.get(['notes', embd_orig.id], { fields: ['id', 'title', 'body', 'markup_language', 'parent_id', 'deleted_time', 'is_conflict'] });
+        if (settings && !is_currently_eligible_note(note, embd_orig.id, settings)) {
+          clearObjectReferences(note);
+          continue;
+        }
         await preprocess_note_for_hashing(note);
         note.body = convert_newlines(note.body);
         noteCache.set(embd_orig.id, note);

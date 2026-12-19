@@ -15,7 +15,7 @@ import { update_progress_bar } from '../ux/panel';
 import { quantize_vector_to_q8, cosine_similarity_q8 } from './q8';
 import { TopKHeap } from './topK';
 import { SimpleCorpusCache } from './embeddingCache';
-import { get_note_filter, get_excluded_note_ids_by_tags, should_exclude_note } from './noteHelpers';
+import { get_note_filter, get_excluded_note_ids_by_tags, get_currently_eligible_note_ids, should_exclude_note } from './noteHelpers';
 import { calc_mean_embedding, calc_mean_embedding_float32, calc_links_embedding, calc_similarity } from './embeddingHelpers';
 import { ensure_model_error, promptEmbeddingError, MAX_EMBEDDING_RETRIES } from './embeddingUpdate';
 import type { BlockEmbedding, NoteEmbedding } from './embeddings';
@@ -463,6 +463,14 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
   }
 
   if (!return_grouped_notes) {
+    const eligibleIds = await get_currently_eligible_note_ids(
+      nearest.map(block => block.id),
+      excludedByTag,
+      settings,
+      options.allowedIds,
+    );
+    nearest = nearest.filter(block => eligibleIds.has(block.id));
+
     // return the sorted list of block embeddings in a NoteEmbdedding[] object
     // we return all blocks without slicing, and select from them later
     // we do not add titles to the blocks and delay that for later as well
