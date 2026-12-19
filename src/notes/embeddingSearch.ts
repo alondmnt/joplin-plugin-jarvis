@@ -15,7 +15,7 @@ import { update_progress_bar } from '../ux/panel';
 import { quantize_vector_to_q8, cosine_similarity_q8 } from './q8';
 import { TopKHeap } from './topK';
 import { SimpleCorpusCache } from './embeddingCache';
-import { get_note_filter, get_excluded_note_ids_by_tags, get_currently_eligible_note_ids, should_exclude_note } from './noteHelpers';
+import { get_note_filter, get_excluded_note_ids_by_tags, get_currently_eligible_note_ids, get_current_corpus_note_ids, should_exclude_note } from './noteHelpers';
 import { calc_mean_embedding, calc_mean_embedding_float32, calc_links_embedding, calc_similarity } from './embeddingHelpers';
 import { ensure_model_error, promptEmbeddingError, MAX_EMBEDDING_RETRIES } from './embeddingUpdate';
 import type { BlockEmbedding, NoteEmbedding } from './embeddings';
@@ -166,7 +166,13 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
     } = {}): Promise<NoteEmbedding[]> {
   const { return_grouped_notes = true, panel, isUpdateInProgress, abortController, headless } = options;
   const excludedByTag = options.excludedByTag ?? await get_excluded_note_ids_by_tags();
-  const eligible = get_note_filter(excludedByTag, options.allowedIds);
+  const inScope = get_note_filter(excludedByTag, options.allowedIds);
+  // Flat retrieval must filter before either cache or legacy top-K selection.
+  // Do not restrict the cache build to a single request's explicit scope.
+  const currentEligibleIds = !return_grouped_notes
+    ? await get_current_corpus_note_ids(settings, excludedByTag) : undefined;
+  const eligible = (id: string) => id !== current_id && inScope(id) &&
+    (!currentEligibleIds || currentEligibleIds.has(id));
   let searchStartTime = 0;  // Will be set right before cache search starts
   let combinedEmbeddings = embeddings;
 
@@ -307,7 +313,9 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
           // Normal search-triggered build (only if no update running)
 
           // Fetch candidate notes (non-excluded notes with embeddings)
-          const candidateIds = await get_candidate_note_ids(settings, current_id, excludedByTag);
+          const candidateIds = currentEligibleIds
+            ? new Set([...currentEligibleIds, current_id])
+            : await get_candidate_note_ids(settings, current_id, excludedByTag);
 
           if (settings.notes_debug_mode) {
             const estimatedBlocks = candidateIds.size * 10;

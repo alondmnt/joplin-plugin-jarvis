@@ -6,6 +6,10 @@ const { get_note_filter, get_excluded_note_ids_by_tags, get_currently_eligible_n
 const { SimpleCorpusCache } = require('src/notes/embeddingCache');
 const { maxsim_search } = require('src/notes/searchOrchestration');
 
+const noteMetadata = (id, parent_id = 'ordinary') => ({ id, parent_id, deleted_time: 0, is_conflict: 0 });
+const privateFolder = id => ({ id, parent_id: '', is_shared: 0, share_id: '' });
+
+
 test('a later tag membership page protects previously indexed notes in both search paths', async () => {
   assert.equal(should_exclude_note({}, ['Exclude.From.Jarvis']).reason, 'tag');
   let tagged = false;
@@ -43,12 +47,12 @@ test('current metadata composes folder, lifecycle, tag, and explicit note scopes
   const original = joplin.data.get;
   t.after(() => { joplin.data.get = original; });
   const metadata = {
-    public: { id: 'public', parent_id: 'ordinary' },
-    folder: { id: 'folder', parent_id: 'excluded' },
-    deleted: { id: 'deleted', parent_id: 'ordinary', deleted_time: 1 },
-    conflict: { id: 'conflict', parent_id: 'ordinary', is_conflict: true },
-    partial: { id: 'partial' },
-    mismatch: { id: 'other', parent_id: 'ordinary' },
+    public: noteMetadata('public'),
+    folder: noteMetadata('folder', 'excluded'),
+    deleted: { ...noteMetadata('deleted'), deleted_time: 1 },
+    conflict: { ...noteMetadata('conflict'), is_conflict: true },
+    partial: { id: 'partial', parent_id: 'ordinary' },
+    mismatch: noteMetadata('other'),
   };
   const fetched = [];
   joplin.data.get = async ([route, id], options) => {
@@ -96,7 +100,8 @@ test('automatic related-note selection reads one exclusion snapshot per operatio
     notes_multi_chunk_search: true, notes_min_similarity: 0, notes_min_length: 1, notes_max_hits: 2 }) };
   joplin.data.get = async ([route, id, field], options) => {
     if (route === 'search' && options.type === 'tag') tagQueries.push(options.query);
-    if (route === 'notes' && id && !field) return { id, title: 'Trial', parent_id: 'ordinary' };
+    if (route === 'notes' && !id) return { items: [noteMetadata('active'), noteMetadata('other')], has_more: false };
+    if (route === 'notes' && id && !field) return { ...noteMetadata(id), title: 'Trial' };
     return { items: [] };
   };
   const vector = new Float32Array([1, 0]);
@@ -149,10 +154,10 @@ test('collection chat scopes its actual provider request and restores the normal
     if (route === 'search' && options.type === 'note') return { items: [] };
     if (route === 'tags') return { items: [{ id: ids[2] }] };
     if (route === 'search') return options.page === 1 ? { items: [], has_more: true } : { items: [{ id: ids[0] }] };
-    if (route === 'notes' && !id) return { items: ids.map(id => ({ id })), has_more: false };
+    if (route === 'notes' && !id) return { items: ids.map(id => noteMetadata(id)), has_more: false };
     if (field) return { items: [] };
     if (!ids.includes(id)) throw new Error('Note not found');
-    return { id, title: id, body: bodies[ids.indexOf(id)], markup_language: 1, parent_id: 'ordinary' };
+    return { ...noteMetadata(id), title: id, body: bodies[ids.indexOf(id)], markup_language: 1 };
   };
   const model = { model: true, embeddings: blocks, max_block_size: 100, count_tokens: () => 1,
     embed: async () => new Float32Array([1, 0]) };
@@ -205,12 +210,13 @@ test('collection chat rejects stale legacy blocks from an excluded folder before
   joplin.data.get = async ([route, id, field], options) => {
     if (route === 'search' && options.type === 'tag') return { items: [] };
     if (route === 'notes' && field) return { items: [] };
+    if (route === 'notes' && !id) return { items: [noteMetadata(privateId, 'excluded-folder'), noteMetadata(publicId, 'ordinary-folder')], has_more: false };
     if (route === 'notes' && !options.fields.includes('body') && options.fields.includes('parent_id')) {
-      return { id, parent_id: id === privateId ? 'excluded-folder' : 'ordinary-folder' };
+      return noteMetadata(id, id === privateId ? 'excluded-folder' : 'ordinary-folder');
     }
     if (route === 'notes' && options.fields.includes('body')) {
       bodyReads.push(id);
-      return { id, title: id, body: bodies[id], markup_language: 1, parent_id: moved ? 'excluded-folder' : 'ordinary-folder' };
+      return { ...noteMetadata(id, moved ? 'excluded-folder' : 'ordinary-folder'), title: id, body: bodies[id], markup_language: 1 };
     }
     throw new Error(`Unexpected route: ${route}`);
   };
@@ -252,6 +258,88 @@ test('collection chat rejects stale legacy blocks from an excluded folder before
   assert.equal(decompositions, 2);
 });
 
+test('stale excluded blocks cannot exhaust legacy or warm-cache candidate budgets', async t => {
+  const { chat_with_notes_panel } = require('src/commands/chat');
+  const { corpusCaches } = require('src/notes/embeddings');
+  const good = 'g'.repeat(32), bad = 'b'.repeat(32), modelId = 'crowded-cache';
+  const body = 'ordinary public context', query = new Float32Array([1, 0]);
+  const count = 1280;
+  const bodyReads = [], requests = [];
+  t.after(() => corpusCaches.delete(modelId));
+  joplin.data.get = async ([route, id, field], options) => {
+    if (route === 'search' || field) return { items: [] };
+    assert.equal(route, 'notes');
+    if (!id) {
+      assert.ok(options.fields.includes('is_conflict'));
+      return options.page === 1
+        ? { items: [noteMetadata(bad, 'excluded')], has_more: true }
+        : { items: [noteMetadata(good)], has_more: false };
+    }
+    if (options.fields.includes('body')) bodyReads.push(id);
+    return { ...noteMetadata(id, id === bad ? 'excluded' : 'ordinary'),
+      title: id, body: id === bad ? 'excluded private text' : body, markup_language: 1 };
+  };
+  const legacy = Array.from({ length: count + 1 }, (_, i) => ({
+    id: i < count ? bad : good, title: i < count ? bad : good, line: i,
+    body_idx: 0, length: body.length, level: 0,
+    embedding: i < count ? query : new Float32Array([0.8, 0.6]),
+  }));
+  const cache = new SimpleCorpusCache();
+  cache.dim = 2;
+  cache._builtViaEnsureBuilt = true;
+  cache.q8Buffer = Int8Array.from([...Array(count).fill([127, 0]).flat(), 100, 50]);
+  cache.blocks = legacy.map((block, i) => ({
+    noteId: block.id, qOffset: 2 * i, title: block.title, lineNumber: i,
+    bodyStart: 0, bodyLength: body.length, headingLevel: 0,
+  }));
+  const model = { id: modelId, model: true, embeddings: legacy, max_block_size: 100,
+    count_tokens: () => 1, embed: async () => query };
+  let decompositionCalls = 0;
+  const gen = { _parse_chat: text => [{ role: 'user', content: text }], count_tokens: () => 1,
+    context_tokens: 1000, chat: async text => { requests.push(text); return 'answer'; },
+    clean_completion: text => text,
+    complete: async () => { decompositionCalls++; return 'SEARCH: question | KEYWORDS: NONE'; } };
+  const settings = { notes_context_history: 1, notes_min_similarity: 0.1, notes_min_length: 1,
+    notes_keyword_weight: 0, notes_max_hits: 1, notes_device_profile_effective: 'mobile',
+    notes_exclude_folders: new Set(['excluded']), notes_attach_prev: 0, notes_attach_next: 0,
+    chat_prefix: '', chat_suffix: '' };
+  for (const inUserData of [false, true]) {
+    settings.notes_db_in_user_data = inUserData;
+    model.embeddings = inUserData ? [] : legacy;
+    if (inUserData) corpusCaches.set(modelId, cache);
+    for (const decompose of [false, true]) {
+      settings.notes_decompose_query = decompose;
+      requests.length = bodyReads.length = 0;
+      assert.match(await chat_with_notes_panel('question', [{ role: 'user', content: 'question' }],
+        model, gen, settings), /answer/);
+      assert.equal(requests.length, 1);
+      assert.match(requests[0], /ordinary public context/);
+      assert.doesNotMatch(requests[0], /excluded private text/);
+      assert.deepEqual(bodyReads, [good]);
+    }
+  }
+  assert.equal(decompositionCalls, 2);
+});
+
+test('corpus eligibility fails closed on incomplete lifecycle fields or interrupted paging', async () => {
+  const { get_current_corpus_note_ids, is_currently_eligible_note } = require('src/notes/noteHelpers');
+  for (const field of ['parent_id', 'deleted_time', 'is_conflict']) {
+    const note = noteMetadata('example');
+    delete note[field];
+    assert.equal(is_currently_eligible_note(note, 'example', {}), false, field);
+  }
+  let fail = false;
+  joplin.data.get = async ([route], options) => {
+    assert.equal(route, 'notes');
+    if (options.page === 1) return { items: [noteMetadata('ok'), { id: 'partial', parent_id: 'ordinary' }], has_more: true };
+    if (fail) throw new Error('page unavailable');
+    return { items: [noteMetadata('later')], has_more: false };
+  };
+  assert.deepEqual([...await get_current_corpus_note_ids({}, new Set())], ['ok', 'later']);
+  fail = true;
+  await assert.rejects(get_current_corpus_note_ids({}, new Set()), /page unavailable/);
+});
+
 test('editor preview scopes a long turn before trimming model input', async () => {
   const { chat_with_notes } = require('src/commands/chat');
   const { TextGenerationModel } = require('src/models/models');
@@ -273,7 +361,9 @@ test('editor preview scopes a long turn before trimming model input', async () =
   joplin.data.get = async ([route, id, field], options) => {
     if (route === 'search') return { items: options.type === 'tag' ? [] : [{ id: a }] };
     if (field) return { items: [] };
-    return { id, title: id, body: bodies[id], parent_id: 'ordinary', is_shared: 0, share_id: '' };
+    if (route === 'folders') return privateFolder(id);
+    if (!id) return { items: [noteMetadata(a), noteMetadata(b)], has_more: false };
+    return { ...noteMetadata(id), title: id, body: bodies[id], is_shared: 0, share_id: '' };
   };
   for (const directive of [`Notes: ${a}`, 'Search: notebook:Trial']) {
     text = `User: Notes: ${b}\nAssistant: Previous answer\nHeading\n===\n${'old text '.repeat(36)}\nUser: ${directive}\nEARLY-MARKER ${'ordinary words '.repeat(40)}final question`;
@@ -332,7 +422,8 @@ test('editor collection chat rechecks sharing before write-back and preserves pr
   const vector = new Float32Array([1, 0]);
   const writes = [];
   const requests = [];
-  let shared = false;
+  let shared = false, sharedAncestor = false;
+  let shareAncestorDuringAnswer = false;
   let shareDuringAnswer = true;
   let switchDuringAnswer = false;
   let selectedId = editorId;
@@ -357,12 +448,17 @@ test('editor collection chat rechecks sharing before write-back and preserves pr
   joplin.views.panels = { setHtml: async () => {} };
   joplin.data.get = async ([route, id, field], options) => {
     if (route === 'notes' && id === editorId && options?.fields?.includes('is_shared')) {
-      return { id, is_shared: shared ? 1 : 0, share_id: shared ? 'collaboration' : '' };
+      return { ...noteMetadata(id, 'child'), is_shared: shared ? 1 : 0, share_id: shared ? 'collaboration' : '' };
     }
     if (route === 'search' && options.type === 'tag') return { items: [] };
     if (field) return { items: [] };
+    if (route === 'folders') {
+      if (id === 'child') return { ...privateFolder(id), parent_id: 'ancestor' };
+      return { ...privateFolder(id), is_shared: sharedAncestor ? 1 : 0 };
+    }
+    if (route === 'notes' && !id) return { items: [noteMetadata(sourceId)], has_more: false };
     if (route === 'notes' && id === sourceId) {
-      return { id, title: 'Private source', body: sourceBody, markup_language: 1, parent_id: 'ordinary' };
+      return { ...noteMetadata(id), title: 'Private source', body: sourceBody, markup_language: 1 };
     }
     throw new Error(`Unexpected data read: ${route}/${id ?? ''}`);
   };
@@ -377,11 +473,17 @@ test('editor collection chat rechecks sharing before write-back and preserves pr
     chat: async text => {
       requests.push(text);
       if (shareDuringAnswer) shared = true;
+      if (shareAncestorDuringAnswer) sharedAncestor = true;
       if (switchDuringAnswer) selectedId = 'other';
       return 'private answer\nUser:';
     },
   };
 
+  sharedAncestor = true;
+  await assert.rejects(chat_with_notes(model, gen, 'panel'), /unavailable in shared notes/);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(writes, []);
+  sharedAncestor = false;
   await assert.rejects(chat_with_notes(model, gen, 'panel'), /unavailable in shared notes/);
   assert.equal(requests.length, 1);
   assert.match(requests[0], /private source text/);
@@ -389,6 +491,12 @@ test('editor collection chat rechecks sharing before write-back and preserves pr
 
   shared = false;
   shareDuringAnswer = false;
+  shareAncestorDuringAnswer = true;
+  writes.length = 0;
+  await assert.rejects(chat_with_notes(model, gen, 'panel'), /unavailable in shared notes/);
+  assert.deepEqual(writes, ['\n\nGenerating notes response...']);
+  sharedAncestor = false;
+  shareAncestorDuringAnswer = false;
   writes.length = 0;
   switchDuringAnswer = true;
   await assert.rejects(chat_with_notes(model, gen, 'panel'), /selected note changed/);
@@ -411,7 +519,7 @@ test('editor replacement does not fall back into a different note or clean up a 
     selectedNote: async () => ({ id: selectedId, body: 'existing body' }),
     selectedNoteIds: async () => [selectedId],
   };
-  joplin.data.get = async () => ({ id: selectedId, is_shared: shared ? 1 : 0, share_id: '' });
+  joplin.data.get = async ([route, id]) => route === 'folders' ? privateFolder(id) : ({ id: selectedId, parent_id: 'ordinary', is_shared: shared ? 1 : 0, share_id: '' });
   joplin.data.put = async () => { writes.push('data.put'); };
   joplin.commands = { execute: async name => {
     if (name === 'editor.execCommand') {
@@ -428,6 +536,68 @@ test('editor replacement does not fall back into a different note or clean up a 
   shareOnSetText = true;
   await assert.rejects(replace_selection('private answer', id), /unavailable in shared notes/);
   assert.deepEqual(writes, ['replaceSelection', 'editor.setText']);
+});
+
+test('destination privacy rejects a shared ancestor, missing metadata and cyclic folder ancestry', async () => {
+  const { assert_private_note, assert_private_notebook } = require('src/notes/destinationPrivacy');
+  let mode = 'shared';
+  joplin.data.get = async ([route, id]) => {
+    if (route === 'notes') return { ...privateFolder(id), parent_id: 'child' };
+    if (id === 'child') return { ...privateFolder(id), parent_id: 'parent' };
+    if (mode === 'shared') return { ...privateFolder(id), share_id: 'share' };
+    if (mode === 'partial') return { id, parent_id: '', is_shared: 0 };
+    if (mode === 'cycle') return { ...privateFolder(id), parent_id: 'child' };
+    if (mode === 'failure') throw new Error('metadata unavailable');
+    return privateFolder(id);
+  };
+  await assert.rejects(assert_private_note('note'), /unavailable in shared notes/);
+  for (mode of ['partial', 'cycle']) {
+    await assert.rejects(assert_private_notebook('child'), /Unable to verify/);
+  }
+  mode = 'failure';
+  await assert.rejects(assert_private_note('note'), /metadata unavailable/);
+  mode = 'private';
+  await assert.doesNotReject(assert_private_note('note'));
+});
+
+test('panel chat saves only to a private hierarchy and revalidates its saved note', async () => {
+  const { initialize_chat_panel } = require('src/chatPanel');
+  let message, selectedFolder = 'shared-child', savedFolder, ancestorShared = true, savedNoteShared = false;
+  const posted = [], updated = [];
+  joplin.views.panels = { create: () => 'chat', addScript() {}, setHtml() {}, onMessage: (_, fn) => { message = fn; } };
+  joplin.workspace = { selectedNote: async () => ({ parent_id: selectedFolder }) };
+  joplin.data.get = async ([route, id]) => {
+    if (route === 'notes') return { ...privateFolder(id), parent_id: savedFolder,
+      is_shared: savedNoteShared ? 1 : 0 };
+    if (id === 'shared-child') return { ...privateFolder(id), parent_id: 'ancestor' };
+    if (id === 'ancestor') return { ...privateFolder(id), is_shared: ancestorShared ? 1 : 0 };
+    return privateFolder(id);
+  };
+  joplin.data.post = async (path, _, note) => { posted.push(note); savedFolder = note.parent_id; return { id: 'saved', ...note }; };
+  joplin.data.put = async (path, _, note) => updated.push([path, note]);
+  await initialize_chat_panel(() => ({ settings: { chat_prefix: '', chat_suffix: '' } }));
+  await message({ type: 'newChat' });
+  const history = [{ role: 'assistant', content: 'private context' }];
+  const save = () => message({ type: 'savePanelChatToNote', history });
+  assert.match((await save()).text, /Save failed/);
+  assert.equal(posted.length, 0);
+  ancestorShared = false;
+  assert.match((await save()).text, /Saved to note/);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].parent_id, 'shared-child');
+  selectedFolder = 'ordinary';
+  ancestorShared = true;
+  assert.match((await save()).text, /Save failed/);
+  assert.equal(updated.length, 0);
+  ancestorShared = false;
+  savedNoteShared = true;
+  assert.match((await save()).text, /Save failed/);
+  assert.equal(updated.length, 0);
+  savedNoteShared = false;
+  assert.match((await save()).text, /Updated note/);
+  assert.deepEqual(updated[0][0], ['notes', 'saved']);
+  assert.match(updated[0][1].body, /private context/);
+  await message({ type: 'newChat' });
 });
 
 test('dialog values and Related Notes render note content as literal text', async () => {
@@ -458,11 +628,16 @@ test('new and restored chat show remote images as links and save original Markdo
   let saved;
   joplin.views.panels = { create: () => 'chat', addScript() {}, setHtml() {}, onMessage: (_, fn) => { message = fn; } };
   joplin.workspace = { selectedNote: async () => ({ parent_id: 'folder' }) };
+  joplin.data.get = async ([route, id]) => {
+    assert.equal(route, 'folders');
+    return privateFolder(id);
+  };
   joplin.data.post = async (_, __, note) => { saved = note; return { id: 'saved', ...note }; };
   const local = ':/' + 'a'.repeat(32);
   const markdown = `![figure](//example.org/chart) ![attachment](${local}) [*![linked figure](https://example.org/thumbnail)*](https://example.org/article)`;
   await initialize_chat_panel(() => ({ settings: { chat_prefix: '', chat_suffix: '' },
     model_gen: { model: true, chat: async () => markdown, clean_completion: value => value } }));
+  await message({ type: 'newChat' });
   const history = [{ role: 'user', content: 'show figure' }];
   const reply = await message({ type: 'chat', history, prompt: 'show figure' });
   const restored = await message({ type: 'initPanel' });

@@ -7,8 +7,9 @@ import { get_settings, JarvisSettings, ref_notes_prefix, search_notes_cmd, user_
 import { split_by_tokens, escape_regex, preprocess_query, clearObjectReferences, stripJarvisBlocks, neutralize_chat_fences } from '../utils';
 import { decompose_query } from '../notes/queryDecomposition';
 import { keyword_rerank } from '../notes/hybridSearch';
-import { get_note_filter, get_excluded_note_ids_by_tags, get_currently_eligible_note_ids } from '../notes/noteHelpers';
+import { get_excluded_note_ids_by_tags, get_currently_eligible_note_ids, get_current_corpus_note_ids } from '../notes/noteHelpers';
 import { maxsim_search } from '../notes/searchOrchestration';
+import { assert_private_note } from '../notes/destinationPrivacy';
 import { getLogger } from '../utils/logger';
 
 const log = getLogger();
@@ -18,7 +19,6 @@ export type PanelChatMessage = {
   content: string;
 };
 
-const sharedNoteChatError = 'Chat with your notes is unavailable in shared notes to prevent private note content from being disclosed.';
 const changedNoteChatError = 'The selected note changed while Chat with your notes was running. Please try again.';
 
 /** Resolve the active editor note and fail closed across the sharing boundary. */
@@ -29,21 +29,11 @@ async function get_private_editor_note(expectedNoteId?: string): Promise<any> {
     throw new Error('No note selected. Please open a note before using chat.');
   }
 
-  let shareState: any = null;
   try {
     if (expectedNoteId && note.id !== expectedNoteId) {
       throw new Error(changedNoteChatError);
     }
-    shareState = await joplin.data.get(['notes', note.id], { fields: ['id', 'is_shared', 'share_id'] });
-    if (shareState?.id !== note.id) {
-      throw new Error(changedNoteChatError);
-    }
-    if (shareState.is_shared || shareState.share_id) {
-      throw new Error(sharedNoteChatError);
-    }
-    if (![0, false].includes(shareState.is_shared) || shareState.share_id !== '') {
-      throw new Error('Unable to verify the selected note is private.');
-    }
+    await assert_private_note(note.id);
     const selectedIds = await joplin.workspace.selectedNoteIds();
     if (selectedIds.length !== 1 || selectedIds[0] !== note.id) {
       throw new Error(changedNoteChatError);
@@ -52,8 +42,6 @@ async function get_private_editor_note(expectedNoteId?: string): Promise<any> {
   } catch (error) {
     clearObjectReferences(note);
     throw error;
-  } finally {
-    clearObjectReferences(shareState);
   }
 }
 
@@ -453,7 +441,9 @@ async function get_chat_prompt_and_notes(
             log.info(`[Timing] sub-query embedding ${Date.now() - embed_start}ms (${sub_queries.length} queries)`);
           }
           const cache = corpusCaches.get(model_embed.id);
-          let scored = maxsim_search(query_embeddings, model_embed.embeddings, cache, note.id, settings, get_note_filter(excludedByTag));
+          const currentEligibleIds = await get_current_corpus_note_ids(settings, excludedByTag);
+          let scored = maxsim_search(query_embeddings, model_embed.embeddings, cache, note.id, settings,
+            id => id !== note.id && currentEligibleIds.has(id));
           const eligibleIds = await get_currently_eligible_note_ids(
             scored.map(block => block.id),
             excludedByTag,

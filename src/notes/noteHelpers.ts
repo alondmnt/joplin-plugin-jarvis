@@ -57,8 +57,38 @@ export function get_note_filter(excluded: ReadonlySet<string>, allowedIds?: Read
 
 /** A partial or mismatched metadata response is not proof of eligibility. */
 export function is_currently_eligible_note(note: any, id: string, settings: JarvisSettings): boolean {
-  return note?.id === id && typeof note.parent_id === 'string' &&
+  return typeof id === 'string' && id.length > 0 && note?.id === id &&
+    typeof note.parent_id === 'string' && note.parent_id.length > 0 &&
+    typeof note.deleted_time === 'number' && Number.isFinite(note.deleted_time) && note.deleted_time >= 0 &&
+    [0, 1, false, true].includes(note.is_conflict) &&
     !should_exclude_note(note, undefined, settings, { checkDeleted: true, checkTags: false }).excluded;
+}
+
+/**
+ * Current corpus eligibility, read in pages before bounded ranking.
+ * A failed page rejects the snapshot; incomplete individual rows are skipped.
+ */
+export async function get_current_corpus_note_ids(
+  settings: JarvisSettings,
+  excludedByTag: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const ids = new Set<string>();
+  for (let page = 1; ; page++) {
+    const response = await joplin.data.get(['notes'], {
+      fields: ['id', 'parent_id', 'deleted_time', 'is_conflict'],
+      page, limit: 100, order_by: 'id', order_dir: 'ASC',
+    });
+    try {
+      for (const note of response.items) {
+        if (!excludedByTag.has(note.id) && is_currently_eligible_note(note, note.id, settings)) {
+          ids.add(note.id);
+        }
+      }
+      if (!response.has_more) return ids;
+    } finally {
+      clearApiResponse(response);
+    }
+  }
 }
 
 /**

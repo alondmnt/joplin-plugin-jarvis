@@ -234,7 +234,7 @@ You may select your preferred method in the setting `Annotate: Tags method`. In 
 
 ## Chat with your notes
 
-For privacy, the editor collection-chat and preview commands are unavailable in shared notes. Use a private note or the chat panel instead, and review private context before explicitly saving or sharing a chat. Notes in excluded folders are filtered even if old embeddings remain indexed.
+For privacy, the editor collection-chat and preview commands are unavailable in shared notes or notebooks. Use a private note or the chat panel instead. Panel chat can only save or update notes in verified private notebooks; select a private notebook before saving a new chat. Review private context before manually sharing a saved chat. Notes in excluded folders are filtered even if old embeddings remain indexed.
 
 When chatting with your notes, Jarvis will look for note excerpts that are semantically similar to the content of the current chat. This search is performed each time the command is run, so that different notes may be selected throughout the conversation. There are a number of ways to help Jarvis find the right notes and context.
 
