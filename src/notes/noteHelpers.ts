@@ -2,7 +2,7 @@
  * Note-level utilities for retrieving note metadata and content.
  */
 import joplin from 'api';
-import { clearApiResponse } from '../utils';
+import { clearApiResponse, clearObjectReferences } from '../utils';
 import { UserDataEmbStore } from './userDataStore';
 import { getLogger } from '../utils/logger';
 import type { JarvisSettings } from '../ux/settings';
@@ -53,6 +53,83 @@ export async function get_excluded_note_ids_by_tags(): Promise<Set<string>> {
 /** Restrict scoring to the request scope using its exclusion snapshot. */
 export function get_note_filter(excluded: ReadonlySet<string>, allowedIds?: ReadonlySet<string>): (id: string) => boolean {
   return id => !excluded.has(id) && (!allowedIds || allowedIds.has(id));
+}
+
+/** A partial or mismatched metadata response is not proof of eligibility. */
+export function is_currently_eligible_note(note: any, id: string, settings: JarvisSettings): boolean {
+  return typeof id === 'string' && id.length > 0 && note?.id === id &&
+    typeof note.parent_id === 'string' && note.parent_id.length > 0 &&
+    typeof note.deleted_time === 'number' && Number.isFinite(note.deleted_time) && note.deleted_time >= 0 &&
+    [0, 1, false, true].includes(note.is_conflict) &&
+    !should_exclude_note(note, undefined, settings, { checkDeleted: true, checkTags: false }).excluded;
+}
+
+/**
+ * Current corpus eligibility, read in pages before bounded ranking.
+ * A failed page rejects the snapshot; incomplete individual rows are skipped.
+ */
+export async function get_current_corpus_note_ids(
+  settings: JarvisSettings,
+  excludedByTag: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const ids = new Set<string>();
+  for (let page = 1; ; page++) {
+    const response = await joplin.data.get(['notes'], {
+      fields: ['id', 'parent_id', 'deleted_time', 'is_conflict'],
+      page, limit: 100, order_by: 'id', order_dir: 'ASC',
+    });
+    try {
+      for (const note of response.items) {
+        if (!excludedByTag.has(note.id) && is_currently_eligible_note(note, note.id, settings)) {
+          ids.add(note.id);
+        }
+      }
+      if (!response.has_more) return ids;
+    } finally {
+      clearApiResponse(response);
+    }
+  }
+}
+
+/**
+ * Resolve candidate note IDs against current metadata before their indexed
+ * blocks are used. Missing notes and metadata lookup failures fail closed so a
+ * stale embedding cannot bypass current privacy or lifecycle state.
+ */
+export async function get_currently_eligible_note_ids(
+  candidateIds: Iterable<string>,
+  excludedByTag: ReadonlySet<string>,
+  settings: JarvisSettings,
+  allowedIds?: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const eligible = get_note_filter(excludedByTag, allowedIds);
+  const ids = [...new Set(candidateIds)].filter(eligible);
+  const eligibleIds = new Set<string>();
+  const batchSize = 50;
+
+  for (let offset = 0; offset < ids.length; offset += batchSize) {
+    const batch = ids.slice(offset, offset + batchSize);
+    const results = await Promise.all(batch.map(async id => {
+      let noteResponse: any = null;
+      try {
+        noteResponse = await joplin.data.get(['notes', id], {
+          fields: ['id', 'parent_id', 'deleted_time', 'is_conflict'],
+        });
+        return is_currently_eligible_note(noteResponse, id, settings) ? id : null;
+      } catch (error) {
+        log.debug(`Failed to validate current metadata for note ${id}`, error);
+        return null;
+      } finally {
+        clearObjectReferences(noteResponse);
+      }
+    }));
+
+    for (const id of results) {
+      if (id) eligibleIds.add(id);
+    }
+  }
+
+  return eligibleIds;
 }
 
 /**

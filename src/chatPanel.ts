@@ -3,6 +3,7 @@ import MarkdownIt from 'markdown-it';
 import type { TextEmbeddingModel, TextGenerationModel, ModelCallOptions } from './models/models';
 import type { JarvisSettings } from './ux/settings';
 import { chat_with_note_panel, chat_with_notes_panel, format_as_note_chat, type PanelChatMessage } from './commands/chat';
+import { assert_private_note, assert_private_notebook } from './notes/destinationPrivacy';
 import { clearObjectReferences } from './utils';
 
 const md = new MarkdownIt({ linkify: true, breaks: true });
@@ -337,12 +338,15 @@ export async function initialize_chat_panel(get_context: () => ChatPanelContext)
         const title_stamp = panelCache.createdAt || local_timestamp(new Date());
         const body = format_as_note_chat(history, runtime.settings);
 
-        if (panelCache.noteId) {
-          await joplin.data.put(['notes', panelCache.noteId], null, { body });
+        const savedNoteId = panelCache.noteId;
+        if (savedNoteId) {
+          await assert_private_note(savedNoteId);
+          await joplin.data.put(['notes', savedNoteId], null, { body });
           return { type: 'saved', text: `Updated note: Jarvis Chat ${title_stamp}` };
         }
 
         const parent_id = await resolve_parent_notebook_id();
+        await assert_private_notebook(parent_id);
         const note = await joplin.data.post(['notes'], null, {
           title: `Jarvis Chat ${title_stamp}`,
           body,
