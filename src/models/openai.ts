@@ -2,6 +2,7 @@ import joplin from 'api';
 import { ModelError, truncateErrorForDialog } from '../utils';
 import type { EmbedContext } from './models';
 
+/** Select provider-specific headers from the endpoint hostname. */
 function buildHeaders(api_key: string, url: string): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -14,16 +15,17 @@ function buildHeaders(api_key: string, url: string): Record<string, string> {
     headers['Authorization'] = 'Bearer ' + api_key;
   }
 
+  const hostname = new URL(url).hostname;
   // Some compatible providers (for example Azure/OpenAI-compatible gateways)
   // accept api-key style auth for the same requests.
-  if (api_key && url && url.includes('azure.com')) {
+  if (api_key && (hostname === 'azure.com' || hostname.endsWith('.azure.com'))) {
     headers['api-key'] = api_key;
   }
 
   // Anthropic blocks browser-origin requests by default. Joplin mobile runs
   // plugins inside a WebView that enforces CORS, so without this opt-in the
   // request fails with "Failed to fetch" before any response body is seen.
-  if (url && url.includes('api.anthropic.com')) {
+  if (hostname === 'api.anthropic.com') {
     headers['anthropic-dangerous-direct-browser-access'] = 'true';
   }
 

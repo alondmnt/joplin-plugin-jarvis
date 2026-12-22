@@ -866,9 +866,9 @@ test('excerpt matching preserves literal punctuation, whole words, phrases and p
 test('PubMed abstracts and PMC article text survive parser updates', async t => {
   const { runPubmedQuery, getPubmedFullText } = require('src/research/pubmed');
   const abstract = '<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>1</PMID><Article>' +
-    '<ArticleTitle>Study</ArticleTitle><Abstract><AbstractText>Measure A &amp; B.</AbstractText></Abstract>' +
+    '<ArticleTitle>Study</ArticleTitle><Abstract><AbstractText>Measure A &amp; B. &#945; &#x3B2; &amp;lt;</AbstractText></Abstract>' +
     '</Article></MedlineCitation></PubmedArticle></PubmedArticleSet>';
-  const article = '<pmc-articleset><article><body><sec><title>Results</title><p>Résumé of A &amp; B.</p></sec></body></article></pmc-articleset>';
+  const article = '<pmc-articleset><article><body><sec><title>Results</title><p>Résumé of A &amp; B. &#945; &#x3B2; &amp;lt;</p></sec></body></article></pmc-articleset>';
   t.mock.method(global, 'fetch', async input => {
     const url = new URL(input);
     if (url.pathname.endsWith('esearch.fcgi')) return Response.json({ esearchresult: { idlist: ['1'] } });
@@ -876,10 +876,10 @@ test('PubMed abstracts and PMC article text survive parser updates', async t => 
     return new Response(url.searchParams.get('db') === 'pmc' ? article : abstract);
   });
   const [paper] = await runPubmedQuery('study', 1, {});
-  assert.match(paper.text, /Measure A & B/);
+  assert.match(paper.text, /Measure A & B\. α β &lt;/);
   const full = await getPubmedFullText({ ...paper, pmcid: 'PMC1' }, {});
   assert.equal(full.full_text_retrieved, true);
-  assert.match(full.text, /Résumé of A & B/);
+  assert.match(full.text, /Résumé of A & B\. α β &lt;/);
 });
 
 test('HTML notes preserve readable text without a browser DOM', async () => {

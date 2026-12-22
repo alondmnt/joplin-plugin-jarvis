@@ -88,11 +88,11 @@ export async function search_wikipedia(model_gen: TextGenerationModel,
       text: '',
       summary: '',
     };
-    pages.push(get_wikipedia_page(page, 'excerpt', 'exintro'));
+    pages.push(get_wikipedia_page(page, 'excerpt'));
   }
 
   let best_page = await get_best_page(model_gen, pages, results.length, search, abortSignal);
-  best_page = await get_wikipedia_page(best_page, 'text', 'explaintext');
+  best_page = await get_wikipedia_page(best_page, 'text');
   best_page = await get_page_summary(model_gen, best_page, search.questions, settings, abortSignal);
   return best_page;
 }
@@ -108,10 +108,11 @@ async function get_wikipedia_search_query(model_gen: TextGenerationModel,
   return response.trim();
 }
 
-// get the full text (or other extract) of a wikipedia page
-async function get_wikipedia_page(page: WikiInfo, field:string = 'text', section: string = 'explaintext'): Promise<WikiInfo> {
-  if ( !page['id'] ) { return page; }
-  const url = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&${section}&format=json&pageids=${page['id']}`;
+/** Request plain text for both the introduction and the full article. */
+async function get_wikipedia_page(page: WikiInfo, field: 'text' | 'excerpt'): Promise<WikiInfo> {
+  if (!page.id) { return page; }
+  const intro = field === 'excerpt' ? '&exintro' : '';
+  const url = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext${intro}&format=json&pageids=${page.id}`;
   const options = {
     method: 'GET',
     headers: {'Accept': 'application/json'},
@@ -122,7 +123,7 @@ async function get_wikipedia_page(page: WikiInfo, field:string = 'text', section
 
   const jsonResponse = await response.json();
   const info = jsonResponse['query']['pages'][page['id'] as number];
-  page[field] = info['extract'].replace(/<[^>]*>/g, '').trim();  // remove html tags
+  page[field] = info.extract.trim();
 
   return page;
 }
