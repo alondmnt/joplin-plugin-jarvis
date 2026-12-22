@@ -1,5 +1,5 @@
 # [v0.15.1](https://github.com/alondmnt/joplin-plugin-jarvis/releases/tag/v0.15.1)
-*Unreleased*
+*Released on 2026-12-22*
 
 - fixed: **chat with your notes** could write answers based on private notes into a shared note. In the editor, both chat and preview now require a private note in a private notebook. The **chat panel** also checks the note and its parent notebooks before saving or updating a chat
   - Joplin's **Also publish linked notes** can make a note public without marking it as shared. Jarvis can't detect this, so check where you save your chats
