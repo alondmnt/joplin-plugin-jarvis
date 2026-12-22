@@ -1,3 +1,18 @@
+# [v0.15.1](https://github.com/alondmnt/joplin-plugin-jarvis/releases/tag/v0.15.1)
+*Unreleased*
+
+- fixed: **chat with your notes** could write answers based on private notes into a shared note. In the editor, both chat and preview now require a private note in a private notebook. The **chat panel** also checks the note and its parent notebooks before saving or updating a chat
+  - Joplin's **Also publish linked notes** can make a note public without marking it as shared. Jarvis can't detect this, so check where you save your chats
+- fixed: notes moved to an excluded notebook could still appear in collection chat and search results while their old embeddings remained in the index
+- fixed: excluded, deleted or missing notes and conflicts could crowd other results out of **Related Notes**
+- fixed: Wikipedia extracts could lose text between `<` and `>` in comparisons. PubMed abstracts and PMC articles could decode the same character reference twice
+- fixed: Jarvis could pick up script and style content when converting HTML notes for search and chat
+- fixed: Jarvis now uses the server name to decide when to add Azure or Anthropic headers
+
+**Full Changelog**: https://github.com/alondmnt/joplin-plugin-jarvis/compare/v0.15.0...v0.15.1
+
+---
+
 # [v0.15.0](https://github.com/alondmnt/joplin-plugin-jarvis/releases/tag/v0.15.0)
 *Released on 2026-12-13*
 
