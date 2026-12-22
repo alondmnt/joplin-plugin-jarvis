@@ -8,7 +8,7 @@
  */
 import { BlockEmbedding, NoteEmbedding, find_nearest_notes, group_by_notes, corpusCaches, userDataStore } from './embeddings';
 import { read_user_data_embeddings } from './userDataReader';
-import { get_note_filter, get_excluded_note_ids_by_tags } from './noteHelpers';
+import { get_current_corpus_note_ids, get_excluded_note_ids_by_tags } from './noteHelpers';
 import { keyword_rerank } from './hybridSearch';
 import { TextEmbeddingModel } from '../models/models';
 import { JarvisSettings } from '../ux/settings';
@@ -122,9 +122,10 @@ export async function search_by_note(
   if (query_chunks.length === 0) { return null; }
 
   const cache = corpusCaches.get(model.id);
+  const eligibleIds = await get_current_corpus_note_ids(settings, excludedByTag ?? await get_excluded_note_ids_by_tags());
   const scored = maxsim_search(
     query_chunks.map(c => c.embedding), model.embeddings, cache, noteId, settings,
-    get_note_filter(excludedByTag ?? await get_excluded_note_ids_by_tags()));
+    id => id !== noteId && eligibleIds.has(id));
   if (scored.length === 0) { return null; }
 
   const reranked = noteTitle

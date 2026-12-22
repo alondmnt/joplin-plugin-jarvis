@@ -352,6 +352,91 @@ test('stale excluded blocks cannot exhaust legacy or warm-cache candidate budget
   assert.equal(decompositionCalls, 2);
 });
 
+test('grouped flat and MaxSim searches rank only currently eligible legacy and cached blocks', async t => {
+  const { search_by_note } = require('src/notes/searchOrchestration');
+  const { find_nearest_notes, corpusCaches } = require('src/notes/embeddings');
+  const modelId = 'grouped-stale-cache', current = 'active', good = 'eligible';
+  const query = new Float32Array([1, 0]), weaker = new Float32Array([0.8, 0.6]);
+  const stale = ['folder-one', 'folder-two', 'folder-three', 'folder-four', 'deleted', 'conflict', 'missing'];
+  const metadata = [
+    noteMetadata(current), noteMetadata(good),
+    ...stale.slice(0, 4).map(id => noteMetadata(id, 'excluded')),
+    { ...noteMetadata('deleted'), deleted_time: 1 },
+    { ...noteMetadata('conflict'), is_conflict: 1 },
+  ];
+  const block = (id, line, embedding) => ({
+    id, line, embedding, title: id, length: 20, body_idx: 0, level: 0,
+  });
+  const candidates = Array.from({ length: 1280 }, (_, i) => block(stale[i % stale.length], i, query));
+  // Also crowd the cache with the query note's own blocks.
+  candidates.push(...Array.from({ length: 8 }, (_, i) => block(current, i, query)));
+  candidates.push(block(good, 0, weaker));
+  const cache = new SimpleCorpusCache();
+  cache.dim = 2;
+  cache._builtViaEnsureBuilt = true;
+  cache.q8Buffer = Int8Array.from(candidates.flatMap(b => b.id === good ? [102, 76] : [127, 0]));
+  cache.blocks = candidates.map((b, i) => ({
+    noteId: b.id, qOffset: 2 * i, title: b.title, lineNumber: b.line,
+    bodyStart: 0, bodyLength: b.length, headingLevel: 0,
+  }));
+  const settings = { notes_multi_chunk_search: true, notes_min_similarity: 0.1,
+    notes_min_length: 1, notes_max_hits: 1, notes_agg_similarity: 'max',
+    notes_device_profile_effective: 'mobile', notes_keyword_weight: 0,
+    notes_exclude_folders: new Set(['excluded']) };
+  const active = block(current, 0, query);
+  const model = { id: modelId, model: true, max_block_size: 100, count_tokens: () => 1, embed: async () => query };
+  const original = joplin.data.get;
+  t.after(() => { corpusCaches.delete(modelId); joplin.data.get = original; });
+  let pages = 0;
+  const titleReads = [];
+  joplin.data.get = async ([route, id, field], options) => {
+    if (route === 'search' || field) return { items: [] };
+    assert.equal(route, 'notes');
+    if (!id) {
+      pages++;
+      assert.deepEqual(options.fields, ['id', 'parent_id', 'deleted_time', 'is_conflict']);
+      return { items: metadata.map(n => ({ ...n })), has_more: false };
+    }
+    titleReads.push(id);
+    const note = metadata.find(n => n.id === id);
+    if (!note) throw new Error('not found');
+    return { ...note, title: id };
+  };
+  for (const inUserData of [false, true]) {
+    settings.notes_db_in_user_data = inUserData;
+    model.embeddings = inUserData ? [active] : [active, ...candidates];
+    if (inUserData) corpusCaches.set(modelId, cache);
+    for (const multiChunk of [true, false]) {
+      pages = titleReads.length = 0;
+      const result = multiChunk
+        ? await search_by_note(current, '', model, settings)
+        : await find_nearest_notes(model.embeddings, current, 1, '', 'question', model, settings);
+      assert.deepEqual(result.map(n => n.id), [good], `userData=${inUserData}, MaxSim=${multiChunk}`);
+      assert.equal(pages, 1);
+      assert.deepEqual(titleReads, [good]);
+    }
+  }
+});
+
+test('grouped results refill only missing title slots in ranked order', async t => {
+  const { group_by_notes } = require('src/notes/embeddings');
+  const ids = ['moved', 'first', 'missing', 'second', 'unused'];
+  const blocks = ids.map((id, index) => ({ id, similarity: 1 - index * 0.1 }));
+  const reads = [];
+  const original = joplin.data.get;
+  t.after(() => { joplin.data.get = original; });
+  joplin.data.get = async ([route, id]) => {
+    assert.equal(route, 'notes');
+    reads.push(id);
+    if (id === 'missing') throw new Error('deleted after ranking');
+    return { ...noteMetadata(id, id === 'moved' ? 'excluded' : 'ordinary'), title: id };
+  };
+  const result = await group_by_notes(blocks, { notes_max_hits: 2, notes_agg_similarity: 'max',
+    notes_exclude_folders: new Set(['excluded']) });
+  assert.deepEqual(result.map(n => n.id), ['first', 'second']);
+  assert.deepEqual(reads, ids.slice(0, 4));
+});
+
 test('large candidate pools need only paginated metadata and bodies within the token budget', async t => {
   const { chat_with_notes_panel } = require('src/commands/chat');
   const { corpusCaches } = require('src/notes/embeddings');

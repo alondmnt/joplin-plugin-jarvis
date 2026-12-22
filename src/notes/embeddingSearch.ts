@@ -313,9 +313,7 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
         }
       }
 
-      if (!return_grouped_notes) {
-        currentEligibleIds ??= await get_current_corpus_note_ids(settings, excludedByTag, options.allowedIds);
-      }
+      currentEligibleIds ??= await get_current_corpus_note_ids(settings, excludedByTag, options.allowedIds);
 
       // Search in pure RAM (10-50ms, no I/O)
       // Use same capacity logic as main search path: chat needs more results
@@ -364,9 +362,7 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
     }
   }
 
-  if (!return_grouped_notes) {
-    currentEligibleIds ??= await get_current_corpus_note_ids(settings, excludedByTag, options.allowedIds);
-  }
+  currentEligibleIds ??= await get_current_corpus_note_ids(settings, excludedByTag, options.allowedIds);
   combinedEmbeddings = combinedEmbeddings.filter(block => eligible(block.id));
 
   // include links in the representation of the query using the updated candidate pool
@@ -507,31 +503,37 @@ export async function group_by_notes(
   });
   notesWithScores.sort((a, b) => b.agg_sim - a.agg_sim);
 
-  // fetch titles, filter excluded/deleted notes
-  const hasExcludedFolders = settings.notes_exclude_folders && settings.notes_exclude_folders.size > 0;
-  const fetchLimit = hasExcludedFolders
-    ? Math.min(notesWithScores.length, settings.notes_max_hits + 5)
-    : settings.notes_max_hits;
-  const result = (await Promise.all(notesWithScores.slice(0, fetchLimit).map(async ({note_id, sorted_embed, agg_sim}) => {
-    let noteResponse: any;
-    try {
-      noteResponse = await joplin.data.get(['notes', note_id], {
-        fields: ['id', 'title', 'parent_id', 'deleted_time', 'is_conflict'],
-      });
-      if (!is_currently_eligible_note(noteResponse, note_id, settings)) return null;
-      return {
-        id: note_id,
-        title: noteResponse.title,
-        embeddings: sorted_embed,
-        similarity: agg_sim,
-      };
-    } catch (error) {
-      // A failed live lookup is not permission to expose stale titles/blocks.
-      return null;
-    } finally {
-      clearObjectReferences(noteResponse);
+  // Revalidate live metadata while fetching titles. Only fetch another batch
+  // if a candidate disappeared or became ineligible since ranking.
+  const result: NoteEmbedding[] = [];
+  const limit = Math.floor(settings.notes_max_hits);
+  for (let offset = 0; offset < notesWithScores.length && result.length < limit;) {
+    const batch = notesWithScores.slice(offset, offset + limit - result.length);
+    offset += batch.length;
+    const resolved = await Promise.all(batch.map(async ({note_id, sorted_embed, agg_sim}) => {
+      let noteResponse: any;
+      try {
+        noteResponse = await joplin.data.get(['notes', note_id], {
+          fields: ['id', 'title', 'parent_id', 'deleted_time', 'is_conflict'],
+        });
+        if (!is_currently_eligible_note(noteResponse, note_id, settings)) return null;
+        return {
+          id: note_id,
+          title: noteResponse.title,
+          embeddings: sorted_embed,
+          similarity: agg_sim,
+        };
+      } catch (error) {
+        // A failed live lookup is not permission to expose stale titles/blocks.
+        return null;
+      } finally {
+        clearObjectReferences(noteResponse);
+      }
+    }));
+    for (const note of resolved) {
+      if (note !== null) result.push(note);
     }
-    }))).filter(r => r !== null).slice(0, settings.notes_max_hits);
+  }
 
   if (settings.notes_debug_mode) {
     log.info(`Returning ${result.length} notes (max: ${settings.notes_max_hits}), top similarity: ${result[0]?.similarity?.toFixed(3) || 'N/A'}`);
