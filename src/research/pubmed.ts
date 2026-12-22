@@ -18,6 +18,7 @@ class XmlSizeLimitError extends RangeError {
 const PUBMED_MAX_RETRIES = 2;
 const PUBMED_BACKOFF_BASE = 500;
 
+// Decode numeric references alongside named entities, once at the XML boundary.
 const pubmedXmlParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '',
@@ -25,6 +26,7 @@ const pubmedXmlParser = new XMLParser({
   trimValues: true,
   textNodeName: 'text',
   processEntities: true,
+  htmlEntities: true,
 });
 
 const pmcXmlParser = new XMLParser({
@@ -34,6 +36,7 @@ const pmcXmlParser = new XMLParser({
   trimValues: true,
   textNodeName: 'text',
   processEntities: true,
+  htmlEntities: true,
 });
 
 export async function runPubmedQuery(query: string, papers: number, settings: JarvisSettings): Promise<PaperInfo[]> {
@@ -400,8 +403,7 @@ function normalizeDoi(doi: string): string {
 
 function sanitizePubmedText(value: string): string {
   if (!value) { return ''; }
-  const decoded = decodeEntities(value);
-  return decoded
+  return value
     .replace(/\r/g, '')
     .replace(/\u00a0/g, ' ')
     .replace(/\s+\n/g, '\n')
@@ -409,23 +411,6 @@ function sanitizePubmedText(value: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
-}
-
-function decodeEntities(value: string): string {
-  return value
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
-      const code = parseInt(hex, 16);
-      return Number.isNaN(code) ? '' : String.fromCodePoint(code);
-    })
-    .replace(/&#(\d+);/g, (_, dec) => {
-      const code = parseInt(dec, 10);
-      return Number.isNaN(code) ? '' : String.fromCodePoint(code);
-    })
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
 }
 
 async function fetchPmcFullText(pmcid: string, settings: JarvisSettings): Promise<string> {
@@ -517,7 +502,7 @@ function collectJatsText(node: any, buffer: string[]): void {
 
 function sanitizeInline(value: string): string {
   if (!value) { return ''; }
-  return decodeEntities(value)
+  return value
     .replace(/\r/g, '')
     .replace(/\s+/g, ' ')
     .trim();
