@@ -303,7 +303,7 @@ export function truncateErrorForDialog(message: string, maxChars: number = 200):
  */
 export async function htmlToText(html: string): Promise<string> {
   const doc = createDocument(html);
-  const article = doc ? new Readability(doc).parse() : null;
+  const article = doc?.documentElement ? new Readability(doc).parse() : null;
   const contentHtml = article?.content || html;
 
   const clean = sanitizeHtml(contentHtml, doc);
@@ -311,7 +311,7 @@ export async function htmlToText(html: string): Promise<string> {
   const TurndownCtor = getTurndownConstructor();
   if (!TurndownCtor) {
     console.warn("htmlToText: TurndownService unavailable; returning plain text fallback");
-    return stripHtml(clean);
+    return article?.textContent?.trim() || '';
   }
 
   const td = new TurndownCtor({ codeBlockStyle: "fenced", bulletListMarker: "-" });
@@ -322,7 +322,9 @@ export async function htmlToText(html: string): Promise<string> {
     console.warn("htmlToText: turndown GFM plugin unavailable; continuing without it");
   }
 
-  let md = td.turndown(clean);
+  // Without a browser DOM, discard these nodes in Turndown's parsed tree.
+  td.remove(['script', 'style']);
+  let md = td.turndown(clean ?? contentHtml);
 
   // Normalize to “Markdown-lite”
   md = md
@@ -363,7 +365,8 @@ function createDocument(html: string): any | null {
   }
 }
 
-function sanitizeHtml(html: string, doc: any): string {
+/** Return null when DOMPurify is unavailable so conversion can handle the raw input. */
+function sanitizeHtml(html: string, doc: any): string | null {
   const purifier = getDOMPurifyInstance(doc);
   const options = {
     ALLOWED_TAGS: [
@@ -380,8 +383,7 @@ function sanitizeHtml(html: string, doc: any): string {
     return purifier.sanitize(html, options);
   }
 
-  console.warn("htmlToText: DOMPurify sanitization unavailable; falling back to basic cleaning");
-  return basicSanitize(html);
+  return null;
 }
 
 function getDOMPurifyInstance(doc: any): any {
@@ -405,12 +407,6 @@ function getDOMPurifyInstance(doc: any): any {
   return null;
 }
 
-function basicSanitize(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, '');
-}
-
 function getTurndownConstructor(): any {
   const mod: any = TurndownModule;
   if (typeof mod === 'function') { return mod; }
@@ -426,13 +422,6 @@ function getGfmPlugin(): ((service: any) => void) | null {
   if (typeof mod?.gfm === 'function') { return mod.gfm; }
   if (typeof mod?.default === 'function') { return mod.default; }
   return null;
-}
-
-function stripHtml(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 /**
