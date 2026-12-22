@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 global.joplin = { data: { userDataGet: async () => undefined }, views: { dialogs: { create: () => 'preview' } } };
-const { get_note_filter, get_excluded_note_ids_by_tags, get_currently_eligible_note_ids, should_exclude_note } = require('src/notes/noteHelpers');
+const { get_note_filter, get_excluded_note_ids_by_tags, get_current_corpus_note_ids, should_exclude_note } = require('src/notes/noteHelpers');
 const { SimpleCorpusCache } = require('src/notes/embeddingCache');
 const { maxsim_search } = require('src/notes/searchOrchestration');
 
@@ -64,10 +64,9 @@ test('current metadata composes folder, lifecycle, tag, and explicit note scopes
   };
 
   const allowed = new Set(['public', 'folder', 'deleted', 'conflict', 'tagged', 'missing', 'partial', 'mismatch']);
-  const eligible = await get_currently_eligible_note_ids(
-    ['public', 'folder', 'deleted', 'conflict', 'tagged', 'outside-scope', 'missing', 'partial', 'mismatch'],
-    new Set(['tagged']),
+  const eligible = await get_current_corpus_note_ids(
     { notes_exclude_folders: new Set(['excluded']) },
+    new Set(['tagged']),
     allowed,
   );
 
@@ -145,6 +144,7 @@ test('collection chat scopes its actual provider request and restores the normal
   const ids = ['a', 'b', 'c'].map(c => c.repeat(32));
   const bodies = ['selected excerpt', 'unrelated excerpt', 'excluded excerpt'];
   const sent = [];
+  let corpusPages = 0, pointReads = [];
   const blocks = ids.map((id, i) => ({
     id, title: id, line: 0, level: 0, body_idx: 0, length: bodies[i].length,
     embedding: new Float32Array(i === 0 ? [0.1, 0.99] : [1, 0]),
@@ -154,8 +154,12 @@ test('collection chat scopes its actual provider request and restores the normal
     if (route === 'search' && options.type === 'note') return { items: [] };
     if (route === 'tags') return { items: [{ id: ids[2] }] };
     if (route === 'search') return options.page === 1 ? { items: [], has_more: true } : { items: [{ id: ids[0] }] };
-    if (route === 'notes' && !id) return { items: ids.map(id => noteMetadata(id)), has_more: false };
     if (field) return { items: [] };
+    if (route === 'notes' && !id) {
+      corpusPages++;
+      return { items: ids.map(id => noteMetadata(id)), has_more: false };
+    }
+    if (options.fields.includes('is_conflict') && !options.fields.includes('body')) pointReads.push(id);
     if (!ids.includes(id)) throw new Error('Note not found');
     return { ...noteMetadata(id), title: id, body: bodies[ids.indexOf(id)], markup_language: 1 };
   };
@@ -183,18 +187,45 @@ test('collection chat scopes its actual provider request and restores the normal
     settings.notes_db_in_user_data = inUserData;
     model.embeddings = inUserData ? [] : blocks;
     assert.equal(corpusCaches.has(model.id), false);
-    sent.length = 0;
+    sent.length = corpusPages = 0;
+    pointReads = [];
     await run('Notes: invalid');
     assert.equal(sent.length, 0);
+    assert.equal(corpusPages, 0);
     await run('question\nSearch: notebook:example');
     assert.match(sent[0], /selected excerpt/);
     assert.doesNotMatch(sent[0], /unrelated excerpt|excluded excerpt/);
     assert.equal(settings.notes_min_similarity, 0.8);
+    assert.equal(corpusPages, inUserData ? 1 : 0);
+    assert.deepEqual(pointReads, inUserData ? [] : [ids[0]]);
     if (inUserData) assert.equal(corpusCaches.get(model.id).isFullyBuilt(), true);
+    corpusPages = 0;
+    pointReads = [];
     await run('question');
     assert.match(sent[1], /unrelated excerpt/);
     assert.doesNotMatch(sent[1], /selected excerpt|excluded excerpt/);
+    assert.equal(corpusPages, 1);
+    assert.deepEqual(pointReads, []);
+    corpusPages = 0;
+    await run(`question\nNotes: ${ids[0]}`);
+    assert.match(sent[2], /selected excerpt/);
+    assert.equal(corpusPages, 0);
+    assert.deepEqual(pointReads, [ids[0]]);
   }
+  // A decomposed query on a cold userData cache falls back to flat retrieval.
+  // The complete snapshot must be reused both for the build and ranking.
+  corpusCaches.delete(model.id);
+  corpusPages = 0;
+  pointReads = [];
+  sent.length = 0;
+  let decompositions = 0;
+  gen.complete = async () => { decompositions++; return 'SEARCH: question | KEYWORDS: NONE'; };
+  settings.notes_decompose_query = true;
+  await run('question');
+  assert.equal(decompositions, 1);
+  assert.equal(corpusPages, 1);
+  assert.deepEqual(pointReads, []);
+  assert.match(sent[0], /unrelated excerpt/);
 });
 
 test('collection chat rejects stale legacy blocks from an excluded folder before reading note bodies', async t => {
@@ -319,6 +350,90 @@ test('stale excluded blocks cannot exhaust legacy or warm-cache candidate budget
     }
   }
   assert.equal(decompositionCalls, 2);
+});
+
+test('large candidate pools need only paginated metadata and bodies within the token budget', async t => {
+  const { chat_with_notes_panel } = require('src/commands/chat');
+  const { corpusCaches } = require('src/notes/embeddings');
+  const ids = Array.from({ length: 205 }, (_, i) => i.toString(16).padStart(32, '0'));
+  const body = 'ordinary context', vector = new Float32Array([1, 0]);
+  const modelId = 'api-budget';
+  const legacy = ids.map(id => ({ id, title: id, line: 0, level: 0, body_idx: 0,
+    length: body.length, embedding: vector }));
+  const cache = new SimpleCorpusCache();
+  cache.dim = 2;
+  cache._builtViaEnsureBuilt = true;
+  cache.q8Buffer = Int8Array.from(ids.flatMap(() => [127, 0]));
+  cache.blocks = legacy.map((b, i) => ({ noteId: b.id, title: b.title, lineNumber: 0,
+    qOffset: i * 2, bodyStart: 0, bodyLength: body.length, headingLevel: 0 }));
+  t.after(() => corpusCaches.delete(modelId));
+  const calls = { pages: 0, points: 0, bodies: 0 };
+  joplin.data.get = async ([route, id, field], options) => {
+    if (route === 'search' || field) return { items: [] };
+    assert.equal(route, 'notes');
+    if (!id) {
+      calls.pages++;
+      return { items: ids.slice((options.page - 1) * 100, options.page * 100).map(id => noteMetadata(id)),
+        has_more: options.page * 100 < ids.length };
+    }
+    if (options.fields.includes('body')) calls.bodies++;
+    else calls.points++;
+    return { ...noteMetadata(id), body, title: id, markup_language: 1 };
+  };
+  const model = { id: modelId, model: true, embeddings: legacy, max_block_size: 100,
+    count_tokens: () => 1, embed: async () => vector };
+  const gen = { _parse_chat: text => [{ role: 'user', content: text }], count_tokens: () => 1,
+    context_tokens: 21, chat: async text => { assert.match(text, /ordinary context/); return 'answer'; },
+    clean_completion: text => text, complete: async () => 'SEARCH: question | KEYWORDS: NONE' };
+  const settings = { notes_context_history: 1, notes_min_similarity: 0, notes_min_length: 1,
+    notes_keyword_weight: 0, notes_max_hits: 10, chat_prefix: '', chat_suffix: '' };
+  for (const warm of [false, true]) {
+    settings.notes_db_in_user_data = warm;
+    model.embeddings = warm ? [] : legacy;
+    if (warm) corpusCaches.set(modelId, cache);
+    for (const decompose of [false, true]) {
+      settings.notes_decompose_query = decompose;
+      calls.pages = calls.points = calls.bodies = 0;
+      assert.match(await chat_with_notes_panel('question', [{ role: 'user', content: 'question' }],
+        model, gen, settings), /answer/);
+      // 205 notes in three pages; no candidate point lookups. One extra
+      // body may be read to determine it would exceed the token budget.
+      assert.deepEqual(calls, { pages: 3, points: 0, bodies: 2 });
+    }
+  }
+});
+
+test('search revalidates titles and API bodies against current metadata without extra point reads', async () => {
+  const { register_api_commands } = require('src/commands/api');
+  const id = 'a'.repeat(32), body = 'ordinary context', vector = new Float32Array([1, 0]);
+  let mode = 'private', search, titleReads = 0, bodyReads = 0;
+  joplin.commands = { register: async cmd => { if (cmd.name === 'jarvis.api.search') search = cmd.execute; } };
+  joplin.data.get = async ([route, noteId, field], options) => {
+    if (route === 'search' || field) return { items: [] };
+    if (!noteId) return { items: [noteMetadata(id)], has_more: false };
+    assert.equal(noteId, id);
+    if (options.fields.includes('body')) {
+      bodyReads++;
+      return { ...noteMetadata(id, mode === 'body-moved' ? 'excluded' : 'ordinary'), body, markup_language: 1 };
+    }
+    assert.ok(options.fields.includes('title'));
+    titleReads++;
+    if (mode === 'title-failure') throw new Error('metadata unavailable');
+    return { ...noteMetadata(id, mode === 'title-moved' ? 'excluded' : 'ordinary'), title: 'Title' };
+  };
+  const model = { id: 'api', model: true, max_block_size: 100, count_tokens: () => 1, embed: async () => vector,
+    embeddings: [{ id, title: 'Title', level: 0, line: 0, body_idx: 0, length: body.length, embedding: vector }] };
+  await register_api_commands({ model_embed: model, settings: { notes_min_similarity: 0, notes_min_length: 1,
+    notes_keyword_weight: 0, notes_max_hits: 1, notes_exclude_folders: new Set(['excluded']) } });
+  for (mode of ['title-failure', 'title-moved', 'body-moved', 'private']) {
+    titleReads = bodyReads = 0;
+    const result = await search({ query: 'question' });
+    assert.equal(result.ok, true);
+    assert.equal(titleReads, 1);
+    assert.equal(bodyReads, ['title-failure', 'title-moved'].includes(mode) ? 0 : 1);
+    assert.equal(result.results.length, mode === 'private' ? 1 : 0);
+    if (mode === 'private') assert.equal(result.results[0].blocks[0].text, body);
+  }
 });
 
 test('corpus eligibility fails closed on incomplete lifecycle fields or interrupted paging', async () => {

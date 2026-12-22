@@ -7,7 +7,7 @@ import { get_settings, JarvisSettings, ref_notes_prefix, search_notes_cmd, user_
 import { split_by_tokens, escape_regex, preprocess_query, clearObjectReferences, stripJarvisBlocks, neutralize_chat_fences } from '../utils';
 import { decompose_query } from '../notes/queryDecomposition';
 import { keyword_rerank } from '../notes/hybridSearch';
-import { get_excluded_note_ids_by_tags, get_currently_eligible_note_ids, get_current_corpus_note_ids } from '../notes/noteHelpers';
+import { get_excluded_note_ids_by_tags, get_current_corpus_note_ids } from '../notes/noteHelpers';
 import { maxsim_search } from '../notes/searchOrchestration';
 import { assert_private_note } from '../notes/destinationPrivacy';
 import { getLogger } from '../utils/logger';
@@ -243,7 +243,7 @@ async function run_notes_chat_pipeline(
     return null;
   }
 
-  const [note_text, selected_embd] = await extract_blocks_text(nearest[0].embeddings, model_gen, model_gen.context_tokens, prompt.search, eligibleIds, settings);
+  const [note_text, selected_embd] = await extract_blocks_text(nearest[0].embeddings, model_gen, model_gen.context_tokens, prompt.search ?? '', eligibleIds, settings);
   if (note_text === '') {
     return null;
   }
@@ -412,6 +412,7 @@ async function get_chat_prompt_and_notes(
     // LLM query decomposition (when enabled, skip if user set explicit context)
     let nearest: NoteEmbedding[] = [];
     let decomposed = false;
+    let eligibleNoteIds: ReadonlySet<string>;
     if (settings.notes_decompose_query && !allowedIds && !prompt.context) {
       const source = prompt.last_user_prompt || note.title || '';
       if (source.length > 0) {
@@ -441,16 +442,9 @@ async function get_chat_prompt_and_notes(
             log.info(`[Timing] sub-query embedding ${Date.now() - embed_start}ms (${sub_queries.length} queries)`);
           }
           const cache = corpusCaches.get(model_embed.id);
-          const currentEligibleIds = await get_current_corpus_note_ids(settings, excludedByTag);
-          let scored = maxsim_search(query_embeddings, model_embed.embeddings, cache, note.id, settings,
-            id => id !== note.id && currentEligibleIds.has(id));
-          const eligibleIds = await get_currently_eligible_note_ids(
-            scored.map(block => block.id),
-            excludedByTag,
-            settings,
-            allowedIds,
-          );
-          scored = scored.filter(block => eligibleIds.has(block.id));
+          eligibleNoteIds = await get_current_corpus_note_ids(settings, excludedByTag);
+          const scored = maxsim_search(query_embeddings, model_embed.embeddings, cache, note.id, settings,
+            id => id !== note.id && eligibleNoteIds.has(id));
 
           if (scored.length > 0) {
             const keywords = sub_queries
@@ -474,7 +468,7 @@ async function get_chat_prompt_and_notes(
 
     if (!decomposed) {
       // existing path: single find_nearest_notes + optional keyword merge
-      nearest = await find_nearest_notes(model_embed.embeddings, note.id, note.markup_language, note.title, note.body, model_embed, settings, { return_grouped_notes: false, excludedByTag, allowedIds });
+      nearest = await find_nearest_notes(model_embed.embeddings, note.id, note.markup_language, note.title, note.body, model_embed, settings, { return_grouped_notes: false, excludedByTag, allowedIds, eligibleNoteIds });
       if (nearest.length === 0) {
         nearest.push({id: note.id, title: 'Chat context', embeddings: [], similarity: null});
       }

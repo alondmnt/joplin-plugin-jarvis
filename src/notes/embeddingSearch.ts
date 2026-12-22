@@ -15,7 +15,7 @@ import { update_progress_bar } from '../ux/panel';
 import { quantize_vector_to_q8, cosine_similarity_q8 } from './q8';
 import { TopKHeap } from './topK';
 import { SimpleCorpusCache } from './embeddingCache';
-import { get_note_filter, get_excluded_note_ids_by_tags, get_currently_eligible_note_ids, get_current_corpus_note_ids, should_exclude_note } from './noteHelpers';
+import { get_note_filter, get_excluded_note_ids_by_tags, get_current_corpus_note_ids, is_currently_eligible_note } from './noteHelpers';
 import { calc_mean_embedding, calc_mean_embedding_float32, calc_links_embedding, calc_similarity } from './embeddingHelpers';
 import { ensure_model_error, promptEmbeddingError, MAX_EMBEDDING_RETRIES } from './embeddingUpdate';
 import type { BlockEmbedding, NoteEmbedding } from './embeddings';
@@ -79,42 +79,7 @@ async function get_candidate_note_ids(
   current_id: string,
   excludedByTag: ReadonlySet<string>,
 ): Promise<Set<string>> {
-  const allNoteIds = new Set<string>();
-  let page = 1;
-
-  while (true) {
-    const response = await joplin.data.get(['notes'], {
-      fields: ['id', 'parent_id', 'deleted_time', 'is_conflict'],
-      page,
-      limit: 100,
-      order_by: 'user_updated_time',
-      order_dir: 'DESC',
-    });
-
-    for (const note of response.items) {
-      // Fast exclusion checks (no API calls - data already in response)
-      const result = should_exclude_note(
-        note,
-        [],  // No tags array needed (using reverse-lookup instead)
-        settings,
-        { checkDeleted: true, checkTags: true, excludedByTag }
-      );
-
-      if (!result.excluded) {
-        allNoteIds.add(note.id);
-      }
-    }
-
-    const hasMore = response.has_more;
-    const itemCount = response.items?.length || 0;
-    clearApiResponse(response);
-
-    // Stop if no items OR has_more is explicitly false
-    if (itemCount === 0 || hasMore === false) break;
-    page++;
-  }
-
-  // Add current note (ensure it's included even if filtered)
+  const allNoteIds = await get_current_corpus_note_ids(settings, excludedByTag);
   allNoteIds.add(current_id);
 
   return allNoteIds;
@@ -163,14 +128,15 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
       return_grouped_notes?: boolean; panel?: string; isUpdateInProgress?: boolean;
       abortController?: AbortController; headless?: boolean;
       excludedByTag?: ReadonlySet<string>; allowedIds?: ReadonlySet<string>;
+      /** Full request-local corpus snapshot, when already read by decomposition. */
+      eligibleNoteIds?: ReadonlySet<string>;
     } = {}): Promise<NoteEmbedding[]> {
   const { return_grouped_notes = true, panel, isUpdateInProgress, abortController, headless } = options;
   const excludedByTag = options.excludedByTag ?? await get_excluded_note_ids_by_tags();
   const inScope = get_note_filter(excludedByTag, options.allowedIds);
-  // Flat retrieval must filter before either cache or legacy top-K selection.
-  // Do not restrict the cache build to a single request's explicit scope.
-  const currentEligibleIds = !return_grouped_notes
-    ? await get_current_corpus_note_ids(settings, excludedByTag) : undefined;
+  // Reuse a full request-local snapshot if decomposition already read it.
+  // Otherwise obtain eligibility just before scoring (or a cold cache build).
+  let currentEligibleIds = options.eligibleNoteIds;
   const eligible = (id: string) => id !== current_id && inScope(id) &&
     (!currentEligibleIds || currentEligibleIds.has(id));
   let searchStartTime = 0;  // Will be set right before cache search starts
@@ -313,9 +279,9 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
           // Normal search-triggered build (only if no update running)
 
           // Fetch candidate notes (non-excluded notes with embeddings)
-          const candidateIds = currentEligibleIds
-            ? new Set([...currentEligibleIds, current_id])
-            : await get_candidate_note_ids(settings, current_id, excludedByTag);
+          // A cache build always uses the full corpus, not the request scope.
+          currentEligibleIds ??= await get_current_corpus_note_ids(settings, excludedByTag);
+          const candidateIds = new Set([...currentEligibleIds, current_id]);
 
           if (settings.notes_debug_mode) {
             const estimatedBlocks = candidateIds.size * 10;
@@ -345,6 +311,10 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
             abortController
           );
         }
+      }
+
+      if (!return_grouped_notes) {
+        currentEligibleIds ??= await get_current_corpus_note_ids(settings, excludedByTag, options.allowedIds);
       }
 
       // Search in pure RAM (10-50ms, no I/O)
@@ -394,6 +364,9 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
     }
   }
 
+  if (!return_grouped_notes) {
+    currentEligibleIds ??= await get_current_corpus_note_ids(settings, excludedByTag, options.allowedIds);
+  }
   combinedEmbeddings = combinedEmbeddings.filter(block => eligible(block.id));
 
   // include links in the representation of the query using the updated candidate pool
@@ -471,14 +444,8 @@ export async function find_nearest_notes(embeddings: BlockEmbedding[], current_i
   }
 
   if (!return_grouped_notes) {
-    const eligibleIds = await get_currently_eligible_note_ids(
-      nearest.map(block => block.id),
-      excludedByTag,
-      settings,
-      options.allowedIds,
-    );
-    nearest = nearest.filter(block => eligibleIds.has(block.id));
-
+    // Consumers revalidate live metadata when fetching actual content or titles.
+    // Re-reading every ranked candidate here would duplicate those checks.
     // return the sorted list of block embeddings in a NoteEmbdedding[] object
     // we return all blocks without slicing, and select from them later
     // we do not add titles to the blocks and delay that for later as well
@@ -546,38 +513,24 @@ export async function group_by_notes(
     ? Math.min(notesWithScores.length, settings.notes_max_hits + 5)
     : settings.notes_max_hits;
   const result = (await Promise.all(notesWithScores.slice(0, fetchLimit).map(async ({note_id, sorted_embed, agg_sim}) => {
-    let title: string;
-    let noteResponse: any = null;
+    let noteResponse: any;
     try {
       noteResponse = await joplin.data.get(['notes', note_id], {
-        fields: ['title', 'parent_id', 'deleted_time', 'is_conflict']
+        fields: ['id', 'title', 'parent_id', 'deleted_time', 'is_conflict'],
       });
-      title = noteResponse.title;
-
-      const result = should_exclude_note(
-        noteResponse,
-        undefined,
-        settings,
-        { checkDeleted: true, checkTags: false }
-      );
-
-      if (result.excluded) {
-        clearObjectReferences(noteResponse);
-        return null;
-      }
-
-      clearObjectReferences(noteResponse);
+      if (!is_currently_eligible_note(noteResponse, note_id, settings)) return null;
+      return {
+        id: note_id,
+        title: noteResponse.title,
+        embeddings: sorted_embed,
+        similarity: agg_sim,
+      };
     } catch (error) {
+      // A failed live lookup is not permission to expose stale titles/blocks.
+      return null;
+    } finally {
       clearObjectReferences(noteResponse);
-      title = 'Unknown';
     }
-
-    return {
-      id: note_id,
-      title: title,
-      embeddings: sorted_embed,
-      similarity: agg_sim,
-    };
     }))).filter(r => r !== null).slice(0, settings.notes_max_hits);
 
   if (settings.notes_debug_mode) {
