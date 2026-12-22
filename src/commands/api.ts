@@ -12,6 +12,7 @@ import joplin from 'api';
 import { getLogger } from '../utils/logger';
 import { clearApiResponse } from '../utils';
 import { preprocess_note_for_hashing, convert_newlines } from '../notes/embeddings';
+import { is_currently_eligible_note } from '../notes/noteHelpers';
 import { search_by_note, search_by_query } from '../notes/searchOrchestration';
 import type { NoteEmbedding } from '../notes/embeddings';
 import type { TextEmbeddingModel } from '../models/models';
@@ -63,7 +64,8 @@ function toSerializableResults(notes: NoteEmbedding[]) {
 /** Fetch note bodies and fill in block text from stored offsets. */
 async function attachBlockText(
   results: ReturnType<typeof toSerializableResults>,
-): Promise<void> {
+  settings: JarvisSettings,
+): Promise<ReturnType<typeof toSerializableResults>> {
   // Collect unique noteIds
   const noteIds = [...new Set(results.map(r => r.noteId))];
   const bodies = new Map<string, string>();
@@ -71,7 +73,8 @@ async function attachBlockText(
   for (const id of noteIds) {
     let resp: any = null;
     try {
-      resp = await joplin.data.get(['notes', id], { fields: ['body', 'markup_language'] });
+      resp = await joplin.data.get(['notes', id], { fields: ['id', 'body', 'markup_language', 'parent_id', 'deleted_time', 'is_conflict'] });
+      if (!is_currently_eligible_note(resp, id, settings)) continue;
       // Reconstruct the canonical body using the same pipeline as indexing:
       // preprocess_note_for_hashing (HTML-to-text + OCR append + strip Jarvis blocks)
       // then convert_newlines (\r\n → \n) to match the offsets in body_idx.
@@ -79,14 +82,15 @@ async function attachBlockText(
       await preprocess_note_for_hashing(note);
       note.body = convert_newlines(note.body);
       bodies.set(id, note.body);
-      clearApiResponse(resp);
     } catch {
+      // Missing/unverifiable notes cannot be returned as search results.
+    } finally {
       clearApiResponse(resp);
-      // Note may have been deleted since indexing — leave text empty
     }
   }
 
-  for (const r of results) {
+  const eligibleResults = results.filter(r => bodies.has(r.noteId));
+  for (const r of eligibleResults) {
     const body = bodies.get(r.noteId);
     if (!body) continue;
     for (const b of r.blocks) {
@@ -95,6 +99,7 @@ async function attachBlockText(
       }
     }
   }
+  return eligibleResults;
 }
 
 // ── command registration ────────────────────────────────────────────
@@ -178,8 +183,7 @@ export async function register_api_commands(runtime: ApiRuntime): Promise<void> 
             query!.trim(), '__jarvis_api__', runtime.model_embed, searchSettings);
         }
 
-        const serialised = toSerializableResults(results);
-        await attachBlockText(serialised);
+        const serialised = await attachBlockText(toSerializableResults(results), searchSettings);
 
         return { ok: true, results: serialised };
       } catch (err) {

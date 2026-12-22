@@ -234,6 +234,10 @@ You may select your preferred method in the setting `Annotate: Tags method`. In 
 
 ## Chat with your notes
 
+For privacy, the editor collection-chat and preview commands block notes and notebooks marked as shared in Joplin. Use a private note or the chat panel instead. Panel chat also checks the destination note and notebook sharing metadata before saving or updating a chat. Notes in excluded folders are filtered even if old embeddings remain indexed.
+
+**Important:** Joplin's **Also publish linked notes** option can make linked notes publicly readable without marking each note or notebook as shared. Jarvis cannot detect this indirect publication through the plugin API. Before using collection chat in a note or saving panel chat, make sure the destination is not accessible through a recursively published note. Review the conversation before sharing it manually. The sharing checks also cannot make a write atomic with changes to sharing state.
+
 When chatting with your notes, Jarvis will look for note excerpts that are semantically similar to the content of the current chat. This search is performed each time the command is run, so that different notes may be selected throughout the conversation. There are a number of ways to help Jarvis find the right notes and context.
 
 1. You may preview in advance the selected context that will be sent to the model, by placing the cursor at the end of your prompt and running `Tools-->Jarvis-->Preview chat notes context`. The Related Notes panel will display the selected excerpts. This allows one to iterate and refine the prompt until a reasonable context is generated.
