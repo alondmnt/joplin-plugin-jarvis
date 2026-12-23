@@ -1,7 +1,10 @@
 export const RELEASE_NOTES = {
-  version: 'v0.15.1',
-  notes: `v0.15.1:
-- fixed: in the editor, chat with your notes and preview now require a private note in a private notebook. The chat panel also blocks saves to shared notes and notebooks
+  version: 'v0.15.2',
+  notes: `v0.15.2:
+- improved: Chat with your notes works again in shared and published notes. Confirmation lasts until you switch notes or restart Joplin. Preview needs no confirmation
+- improved: the chat panel asks once per conversation and destination when saving to a shared notebook or updating a shared or published note
+
+v0.15.1:
 - fixed: excluded or deleted notes could crowd other results out of Related Notes
 
 v0.15.0:
