@@ -7,7 +7,7 @@ export const destinationChanged = 'The chat destination or its sharing status ch
 
 /** Bind approval to the destination and every ancestor, independently of title edits. */
 export async function read_destination(route: 'notes' | 'folders', id: string) {
-  const path: [string, string, boolean, string][] = [];
+  const path: { route: string; id: string; isShared: boolean; shareId: string }[] = [];
   const visited = new Set<string>();
   let title = '';
   let shared = false;
@@ -24,17 +24,22 @@ export async function read_destination(route: 'notes' | 'folders', id: string) {
       if (!path.length) title = item.title || id;
       if (route === 'notes' && item.is_shared) published = true;
       if (item.is_shared || item.share_id) shared = true;
-      path.push([route, id, Boolean(item.is_shared), item.share_id]);
+      path.push({ route, id, isShared: Boolean(item.is_shared), shareId: item.share_id });
       id = item.parent_id;
       route = 'folders';
     } finally {
       clearObjectReferences(item);
     }
   } while (id);
-  // A new note inherits the confirmed notebook only if it has no separate audience.
-  const [, , , shareId] = path[0];
-  const folders = path.slice(1);
-  const inherits = !published && (!shareId || folders.some(folder => folder[3] === shareId));
+  // Sync copies share IDs down the hierarchy. Fill only missing IDs, from the
+  // outermost notebook inwards, so a different explicit share stays distinct.
+  for (let i = path.length - 2; i >= 0; i--) {
+    path[i].shareId ||= path[i + 1].shareId;
+  }
+
+  // Only carry notebook approval over to a new note with the same audience.
+  const [destination, ...folders] = path;
+  const inherits = destination.route === 'notes' && !published && destination.shareId === folders[0].shareId;
   const inheritedKey = inherits ? JSON.stringify(folders) : undefined;
   return { key: JSON.stringify(path), title, shared, published, inheritedKey };
 }
