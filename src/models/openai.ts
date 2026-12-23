@@ -6,16 +6,21 @@ import type { EmbedContext } from './models';
 function buildHeaders(api_key: string, url: string): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'HTTP-Referer': 'https://github.com/alondmnt/joplin-plugin-jarvis',
-    'X-Title': 'Joplin/Jarvis',
   };
+
+  const hostname = new URL(url).hostname;
+  // OpenRouter uses these headers for app attribution. Other compatible
+  // providers may reject them in a CORS preflight, so only send them there.
+  if (hostname === 'openrouter.ai' || hostname.endsWith('.openrouter.ai')) {
+    headers['HTTP-Referer'] = 'https://github.com/alondmnt/joplin-plugin-jarvis';
+    headers['X-Title'] = 'Joplin/Jarvis';
+  }
 
   if (api_key) {
     // OpenAI-compatible endpoints typically expect Authorization.
     headers['Authorization'] = 'Bearer ' + api_key;
   }
 
-  const hostname = new URL(url).hostname;
   // Some compatible providers (for example Azure/OpenAI-compatible gateways)
   // accept api-key style auth for the same requests.
   if (api_key && (hostname === 'azure.com' || hostname.endsWith('.azure.com'))) {
