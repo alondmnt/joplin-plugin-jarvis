@@ -762,8 +762,8 @@ test('editor replacement does not fall back into a different note or clean up a 
   assert.deepEqual(writes, ['replaceSelection', 'editor.setText']);
 });
 
-test('destination privacy rejects a shared ancestor, missing metadata and cyclic folder ancestry', async () => {
-  const { assert_private_note, assert_private_notebook } = require('src/notes/destinationPrivacy');
+test('destination privacy detects a shared ancestor and rejects missing metadata and cyclic folder ancestry', async () => {
+  const { read_destination } = require('src/notes/destinationPrivacy');
   let mode = 'shared';
   joplin.data.get = async ([route, id]) => {
     if (route === 'notes') return { ...privateFolder(id), parent_id: 'child' };
@@ -774,17 +774,17 @@ test('destination privacy rejects a shared ancestor, missing metadata and cyclic
     if (mode === 'failure') throw new Error('metadata unavailable');
     return privateFolder(id);
   };
-  await assert.rejects(assert_private_note('note'), /unavailable in shared notes/);
+  assert.equal((await read_destination('notes', 'note')).shared, true);
   for (mode of ['partial', 'cycle']) {
-    await assert.rejects(assert_private_notebook('child'), /Unable to verify/);
+    await assert.rejects(read_destination('folders', 'child'), /Unable to verify/);
   }
   mode = 'failure';
-  await assert.rejects(assert_private_note('note'), /metadata unavailable/);
+  await assert.rejects(read_destination('notes', 'note'), /metadata unavailable/);
   mode = 'private';
-  await assert.doesNotReject(assert_private_note('note'));
+  assert.equal((await read_destination('notes', 'note')).shared, false);
 });
 
-test('panel chat saves only to a private hierarchy and revalidates its saved note', async () => {
+test('panel confirmation follows the conversation and saved destination across selection changes', async () => {
   const { initialize_chat_panel } = require('src/chatPanel');
   let message, selectedFolder = 'shared-child', savedFolder, ancestorShared = true, savedNoteShared = false;
   const posted = [], updated = [];
@@ -803,25 +803,62 @@ test('panel chat saves only to a private hierarchy and revalidates its saved not
   await message({ type: 'newChat' });
   const history = [{ role: 'assistant', content: 'private context' }];
   const save = () => message({ type: 'savePanelChatToNote', history });
-  assert.match((await save()).text, /Save failed/);
+  const prompts = [];
+  let choice = 1;
+  joplin.views.dialogs.showMessageBox = async text => { prompts.push(text); return choice; };
+  assert.match((await save()).text, /cancelled/);
   assert.equal(posted.length, 0);
-  ancestorShared = false;
+  choice = 0;
   assert.match((await save()).text, /Saved to note/);
-  assert.equal(posted.length, 1);
   assert.equal(posted[0].parent_id, 'shared-child');
+  assert.equal(prompts.length, 2);
   selectedFolder = 'ordinary';
-  ancestorShared = true;
-  assert.match((await save()).text, /Save failed/);
-  assert.equal(updated.length, 0);
-  ancestorShared = false;
-  savedNoteShared = true;
-  assert.match((await save()).text, /Save failed/);
-  assert.equal(updated.length, 0);
-  savedNoteShared = false;
+  await message({ type: 'initPanel' });
   assert.match((await save()).text, /Updated note/);
+  assert.equal(prompts.length, 2);
   assert.deepEqual(updated[0][0], ['notes', 'saved']);
   assert.match(updated[0][1].body, /private context/);
+
+  savedNoteShared = true;
+  choice = 1;
+  assert.match((await save()).text, /cancelled/);
+  assert.match(prompts.at(-1), /public/);
+  assert.equal(updated.length, 1);
+  choice = 0;
+  await save();
+  await save();
+  assert.equal(prompts.length, 4);
+  savedFolder = 'ordinary';
+  await save();
+  assert.equal(prompts.length, 5);
+  savedNoteShared = false;
+  await save();
+  assert.equal(prompts.length, 5);
+
+  selectedFolder = 'shared-child';
   await message({ type: 'newChat' });
+  await save();
+  assert.equal(prompts.length, 6);
+  assert.equal(posted.length, 2);
+  await message({ type: 'newChat' });
+  joplin.views.dialogs.showMessageBox = async () => { ancestorShared = false; return 0; };
+  assert.match((await save()).text, /sharing status changed/);
+  assert.equal(posted.length, 2);
+  await save();
+  assert.equal(posted.length, 3);
+
+  await message({ type: 'newChat' });
+  ancestorShared = true;
+  joplin.views.dialogs.showMessageBox = async () => { selectedFolder = 'other'; return 0; };
+  assert.match((await save()).text, /Save failed/);
+  assert.equal(posted.length, 3);
+  selectedFolder = 'shared-child';
+  joplin.views.dialogs.showMessageBox = async () => {
+    await message({ type: 'newChat' });
+    return 0;
+  };
+  assert.match((await save()).text, /Save failed/);
+  assert.equal(posted.length, 3);
 });
 
 test('dialog values and Related Notes render note content as literal text', async () => {

@@ -31,17 +31,12 @@ export async function read_destination(route: 'notes' | 'folders', id: string) {
       clearObjectReferences(item);
     }
   } while (id);
-  return { key: JSON.stringify(path), title, shared, published };
-}
-
-/** Keep panel writes private until the panel explicitly authorises a destination. */
-export async function assert_private_notebook(id: string): Promise<void> {
-  if ((await read_destination('folders', id)).shared) throw new Error('Chat is unavailable in shared notes or notebooks.');
-}
-
-/** Check an existing panel note and its ancestors before updating it. */
-export async function assert_private_note(id: string): Promise<void> {
-  if ((await read_destination('notes', id)).shared) throw new Error('Chat is unavailable in shared notes or notebooks.');
+  // A new note inherits the confirmed notebook only if it has no separate audience.
+  const [, , , shareId] = path[0];
+  const folders = path.slice(1);
+  const inherits = !published && (!shareId || folders.some(folder => folder[3] === shareId));
+  const inheritedKey = inherits ? JSON.stringify(folders) : undefined;
+  return { key: JSON.stringify(path), title, shared, published, inheritedKey };
 }
 
 /** Explain who can see the content and how long the confirmation lasts. */
