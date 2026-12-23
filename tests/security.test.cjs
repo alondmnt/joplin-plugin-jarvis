@@ -608,6 +608,39 @@ test('cancelling editor collection chat for either shared-state marker stops it 
   assert.equal(providerCalls, 0);
 });
 
+test('only one editor command proceeds while confirmation is pending, without blocking preview', async () => {
+  const { begin_editor_chat } = require('src/commands/chat');
+  let id = 'published';
+  joplin.workspace = { selectedNoteIds: async () => [id] };
+  joplin.data.get = async ([route, key]) => route === 'folders' ? privateFolder(key) :
+    { ...privateFolder(key), is_shared: 1, parent_id: 'parent' };
+  const opened = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  let prompts = 0;
+  joplin.views.dialogs.showMessageBox = () => {
+    prompts++;
+    opened.resolve();
+    return answer.promise;
+  };
+
+  const first = begin_editor_chat(false);
+  const duplicate = begin_editor_chat(false);
+  await opened.promise;
+  assert.ok(await begin_editor_chat(true));
+  answer.resolve(0);
+  assert.ok(await first);
+  assert.equal(await duplicate, null);
+  assert.equal(prompts, 1);
+  assert.ok(await begin_editor_chat(false));
+  assert.equal(prompts, 1);
+
+  id = 'another';
+  joplin.views.dialogs.showMessageBox = async () => { throw new Error('dialog failed'); };
+  await assert.rejects(begin_editor_chat(false), /dialog failed/);
+  joplin.views.dialogs.showMessageBox = async () => 0;
+  assert.ok(await begin_editor_chat(false));
+});
+
 test('editor collection chat rechecks sharing before write-back and preserves private-note replies', async () => {
   const { chat_with_notes } = require('src/commands/chat');
   const editorId = 'e'.repeat(32), sourceId = 'p'.repeat(32);

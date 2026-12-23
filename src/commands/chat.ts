@@ -21,7 +21,7 @@ export type PanelChatMessage = {
 
 const changedNoteChatError = 'The selected note changed while Chat with your notes was running. Please try again.';
 
-type EditorSelection = { id: string; approval?: string };
+type EditorSelection = { id: string; approval?: string; confirming?: boolean };
 let selection: EditorSelection = { id: '' };
 
 /** A new object invalidates pending turns even after switching away and back. */
@@ -39,17 +39,24 @@ export async function begin_editor_chat(preview: boolean): Promise<EditorTarget 
   const current = selection;
   if (preview) return { selection: current };
 
-  const destination = await read_destination('notes', current.id);
-  if (selection !== current) throw new Error(changedNoteChatError);
-  if (current.approval !== destination.key) current.approval = undefined;
-  if (destination.shared && !current.approval) {
-    const allowed = await confirm_destination(destination,
-      'Allow Chat with your notes to write responses here until you switch notes?');
-    if (!allowed) return null;
+  // Reserve this selection before reading metadata so overlapping commands cannot both proceed.
+  if (current.confirming) return null;
+  current.confirming = true;
+  try {
+    const destination = await read_destination('notes', current.id);
     if (selection !== current) throw new Error(changedNoteChatError);
-    current.approval = destination.key;
+    if (current.approval !== destination.key) current.approval = undefined;
+    if (destination.shared && !current.approval) {
+      const allowed = await confirm_destination(destination,
+        'Allow Chat with your notes to write responses here until you switch notes?');
+      if (!allowed) return null;
+      if (selection !== current) throw new Error(changedNoteChatError);
+      current.approval = destination.key;
+    }
+    return { selection: current, key: destination.key };
+  } finally {
+    current.confirming = false;
   }
-  return { selection: current, key: destination.key };
 }
 
 /** Check selection and live sharing again after the dialog and at each write. */
