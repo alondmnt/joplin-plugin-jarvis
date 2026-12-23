@@ -3,7 +3,7 @@ import MarkdownIt from 'markdown-it';
 import type { TextEmbeddingModel, TextGenerationModel, ModelCallOptions } from './models/models';
 import type { JarvisSettings } from './ux/settings';
 import { chat_with_note_panel, chat_with_notes_panel, format_as_note_chat, type PanelChatMessage } from './commands/chat';
-import { assert_private_note, assert_private_notebook } from './notes/destinationPrivacy';
+import { confirm_destination, destinationChanged, read_destination } from './notes/destinationPrivacy';
 import { clearObjectReferences } from './utils';
 
 const md = new MarkdownIt({ linkify: true, breaks: true });
@@ -140,13 +140,13 @@ const panelCache: {
   history: CachedMessage[];
   chatMode: ChatMode;
   draft: string;
-  noteId: string;
+  save: { noteId?: string; approval?: string; pending?: boolean };
   createdAt: string;
 } = {
   history: [],
   chatMode: 'collection',
   draft: '',
-  noteId: '',
+  save: {},
   createdAt: '',
 };
 
@@ -217,7 +217,7 @@ export async function initialize_chat_panel(get_context: () => ChatPanelContext)
     if (message.type === 'newChat') {
       panelCache.history = [];
       panelCache.draft = '';
-      panelCache.noteId = '';
+      panelCache.save = {};
       panelCache.createdAt = '';
       return { type: 'ack' };
     }
@@ -333,30 +333,47 @@ export async function initialize_chat_panel(get_context: () => ChatPanelContext)
         return { type: 'saved', text: 'Nothing to save yet.' };
       }
 
+      // New chat replaces this object, so a pending save cannot authorise the next conversation.
+      const save = panelCache.save;
+      if (save.pending) return { type: 'saved', text: 'Save already in progress.' };
+      save.pending = true;
       try {
-        const runtime = get_context();
-        const title_stamp = panelCache.createdAt || local_timestamp(new Date());
-        const body = format_as_note_chat(history, runtime.settings);
-
-        const savedNoteId = panelCache.noteId;
-        if (savedNoteId) {
-          await assert_private_note(savedNoteId);
-          await joplin.data.put(['notes', savedNoteId], null, { body });
-          return { type: 'saved', text: `Updated note: Jarvis Chat ${title_stamp}` };
+        const title = `Jarvis Chat ${panelCache.createdAt || local_timestamp(new Date())}`;
+        const body = format_as_note_chat(history, get_context().settings);
+        const route = save.noteId ? 'notes' : 'folders';
+        const id = save.noteId || await resolve_parent_notebook_id();
+        const destination = await read_destination(route, id);
+        if (save !== panelCache.save) throw new Error(destinationChanged);
+        if (save.approval !== destination.key) save.approval = undefined;
+        if (destination.shared && !save.approval) {
+          const allowed = await confirm_destination(destination,
+            'Allow this conversation to be saved and updated here?');
+          if (!allowed) return { type: 'saved', text: 'Save cancelled.' };
+          if (!save.noteId && await resolve_parent_notebook_id() !== id) throw new Error(destinationChanged);
+          if ((await read_destination(route, id)).key !== destination.key || save !== panelCache.save) {
+            throw new Error(destinationChanged);
+          }
         }
 
-        const parent_id = await resolve_parent_notebook_id();
-        await assert_private_notebook(parent_id);
-        const note = await joplin.data.post(['notes'], null, {
-          title: `Jarvis Chat ${title_stamp}`,
-          body,
-          parent_id,
-        });
-        panelCache.noteId = note.id;
+        if (save.noteId) {
+          await joplin.data.put(['notes', id], null, { body });
+          if (destination.shared) save.approval = destination.key;
+          return { type: 'saved', text: `Updated note: ${destination.title}` };
+        }
+
+        const note = await joplin.data.post(['notes'], null, { title, body, parent_id: id });
+        save.noteId = note.id;
+        if (destination.shared) {
+          // The save succeeded. If we cannot bind its approval, ask again on the next update.
+          const created = await read_destination('notes', note.id).catch(() => null);
+          if (created?.inheritedKey === destination.key) save.approval = created.key;
+        }
         return { type: 'saved', text: `Saved to note: ${note.title}` };
       } catch (error) {
         const msg = error instanceof Error ? error.message : 'Unknown error';
         return { type: 'saved', text: `Save failed: ${msg}` };
+      } finally {
+        save.pending = false;
       }
     }
 

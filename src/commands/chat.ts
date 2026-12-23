@@ -9,7 +9,7 @@ import { decompose_query } from '../notes/queryDecomposition';
 import { keyword_rerank } from '../notes/hybridSearch';
 import { get_excluded_note_ids_by_tags, get_current_corpus_note_ids } from '../notes/noteHelpers';
 import { maxsim_search } from '../notes/searchOrchestration';
-import { assert_private_note } from '../notes/destinationPrivacy';
+import { confirm_destination, destinationChanged, read_destination } from '../notes/destinationPrivacy';
 import { getLogger } from '../utils/logger';
 
 const log = getLogger();
@@ -21,8 +21,46 @@ export type PanelChatMessage = {
 
 const changedNoteChatError = 'The selected note changed while Chat with your notes was running. Please try again.';
 
-/** Resolve the active editor note and fail closed across the sharing boundary. */
-async function get_private_editor_note(expectedNoteId?: string): Promise<any> {
+type EditorSelection = { id: string; approval?: string; confirming?: boolean };
+let selection: EditorSelection = { id: '' };
+
+/** A new object invalidates pending turns even after switching away and back. */
+export function on_editor_selection(ids: string[]): void {
+  if (ids.length !== 1 || ids[0] !== selection.id) selection = { id: ids.length === 1 ? ids[0] : '' };
+}
+
+type EditorTarget = { selection: EditorSelection; key?: string };
+
+/** Confirm only explicit writes. A preview cannot grant permission to write. */
+export async function begin_editor_chat(preview: boolean): Promise<EditorTarget | null> {
+  const ids = await joplin.workspace.selectedNoteIds();
+  on_editor_selection(ids);
+  if (!selection.id) throw new Error('Select one note before using chat.');
+  const current = selection;
+  if (preview) return { selection: current };
+
+  // Reserve this selection before reading metadata so overlapping commands cannot both proceed.
+  if (current.confirming) return null;
+  current.confirming = true;
+  try {
+    const destination = await read_destination('notes', current.id);
+    if (selection !== current) throw new Error(changedNoteChatError);
+    if (current.approval !== destination.key) current.approval = undefined;
+    if (destination.shared && !current.approval) {
+      const allowed = await confirm_destination(destination,
+        'Allow Chat with your notes to write responses here until you switch notes?');
+      if (!allowed) return null;
+      if (selection !== current) throw new Error(changedNoteChatError);
+      current.approval = destination.key;
+    }
+    return { selection: current, key: destination.key };
+  } finally {
+    current.confirming = false;
+  }
+}
+
+/** Check selection and live sharing again after the dialog and at each write. */
+async function get_editor_note(target: EditorTarget): Promise<any> {
   const note = await joplin.workspace.selectedNote();
   if (!note?.id) {
     clearObjectReferences(note);
@@ -30,12 +68,18 @@ async function get_private_editor_note(expectedNoteId?: string): Promise<any> {
   }
 
   try {
-    if (expectedNoteId && note.id !== expectedNoteId) {
+    if (selection !== target.selection || note.id !== selection.id) {
       throw new Error(changedNoteChatError);
     }
-    await assert_private_note(note.id);
+    if (target.key) {
+      const destination = await read_destination('notes', note.id);
+      if (target.key !== destination.key || (destination.shared && target.selection.approval !== target.key)) {
+        target.selection.approval = undefined;
+        throw new Error(destinationChanged);
+      }
+    }
     const selectedIds = await joplin.workspace.selectedNoteIds();
-    if (selectedIds.length !== 1 || selectedIds[0] !== note.id) {
+    if (selection !== target.selection || selectedIds.length !== 1 || selectedIds[0] !== note.id) {
       throw new Error(changedNoteChatError);
     }
     return note;
@@ -72,20 +116,21 @@ export async function chat_with_jarvis(model_gen: TextGenerationModel) {
 export async function chat_with_notes(model_embed: TextEmbeddingModel, model_gen: TextGenerationModel, panel: string, preview: boolean=false) {
   if (model_embed.model === null) { return; }
 
-  const initialNote = await get_private_editor_note();
-  const destinationId = initialNote.id;
+  const target = await begin_editor_chat(preview);
+  if (!target) return;
+  const initialNote = await get_editor_note(target);
   try {
     const settings = await get_settings();
     const prompt_text = await read_editor_chat(initialNote);
-    if (!preview) { await replace_selection('\n\nGenerating notes response...', destinationId); }
+    if (!preview) { await replace_selection('\n\nGenerating notes response...', target); }
 
     const result = await run_notes_chat_pipeline(
-      prompt_text, model_embed, model_gen, settings, undefined, preview, undefined, destinationId);
+      prompt_text, model_embed, model_gen, settings, undefined, preview, undefined, target);
     if (!result) {
       if (preview) {
         await update_panel(panel, [], settings, null, 'No notes found.');
       } else {
-        await replace_selection(settings.chat_prefix + 'No notes found. Perhaps try to rephrase your question, or start a new chat note for fresh context.' + settings.chat_suffix, destinationId);
+        await replace_selection(settings.chat_prefix + 'No notes found. Perhaps try to rephrase your question, or start a new chat note for fresh context.' + settings.chat_suffix, target);
       }
       return;
     }
@@ -93,7 +138,7 @@ export async function chat_with_notes(model_embed: TextEmbeddingModel, model_gen
     if (!preview) {
       await replace_selection(
         result.completion.replace(model_gen.user_prefix, `\n\n${result.note_links}${model_gen.user_prefix}`),
-        destinationId,
+        target,
       );
     }
     result.nearest[0].embeddings = result.selected_embd
@@ -211,7 +256,7 @@ async function run_notes_chat_pipeline(
   history?: PanelChatMessage[],
   preview: boolean = false,
   opts?: ModelCallOptions,
-  editorNoteId?: string,
+  editorTarget?: EditorTarget,
 ): Promise<NotesChatPipelineResult | null> {
   if (model_embed.model === null) {
     return null;
@@ -237,7 +282,7 @@ async function run_notes_chat_pipeline(
   const retrieval_start = Date.now();
   const [prompt, nearest, eligibleIds] = await get_chat_prompt_and_notes(
     model_embed, model_gen, settings, prompt_override_for_retrieval,
-    history === undefined ? undefined : prompt_text, opts, editorNoteId);
+    history === undefined ? undefined : prompt_text, opts, editorTarget);
   const retrieval_ms = Date.now() - retrieval_start;
   if (!nearest.length || nearest[0].embeddings.length === 0) {
     return null;
@@ -258,7 +303,7 @@ async function run_notes_chat_pipeline(
     ? format_as_note_chat(safe_history, settings)
     : prompt.prompt;
 
-  if (editorNoteId) clearObjectReferences(await get_private_editor_note(editorNoteId));
+  if (editorTarget) clearObjectReferences(await get_editor_note(editorTarget));
   const answer_start = Date.now();
   const completion = (await model_gen.chat(`
   ${neutralize_chat_fences(pipeline_prompt)}
@@ -351,7 +396,7 @@ async function get_chat_prompt_and_notes(
   source_prompt: string,
   panelPrompt?: string,
   opts?: ModelCallOptions,
-  editorNoteId?: string,
+  editorTarget?: EditorTarget,
 ):
     Promise<[NotesChatPrompt, NoteEmbedding[], ReadonlySet<string>]> {
   // the panel collection chat ignores the editor's selected note entirely:
@@ -361,9 +406,9 @@ async function get_chat_prompt_and_notes(
   const require_note = panelPrompt === undefined;
   let note: any = null;
   if (require_note) {
-    if (!editorNoteId) throw new Error(changedNoteChatError);
+    if (!editorTarget) throw new Error(changedNoteChatError);
     // Re-read the bound destination immediately before any corpus retrieval.
-    note = await get_private_editor_note(editorNoteId);
+    note = await get_editor_note(editorTarget);
   }
   if (!note) {
     if (require_note) {
@@ -668,9 +713,11 @@ function get_global_commands(text: string): ParsedData {
   return parsed_data;
 }
 
-export async function replace_selection(text: string, expectedPrivateNoteId?: string) {
-  if (expectedPrivateNoteId) {
-    clearObjectReferences(await get_private_editor_note(expectedPrivateNoteId));
+/** Revalidate each editor write, including the fallback and placeholder clean-up. */
+export async function replace_selection(text: string, target?: EditorTarget) {
+  if (target && !target.key) throw new Error(destinationChanged);
+  if (target) {
+    clearObjectReferences(await get_editor_note(target));
   }
   try {
     await joplin.commands.execute('editor.execCommand', {
@@ -686,8 +733,8 @@ export async function replace_selection(text: string, expectedPrivateNoteId?: st
     // ignore and fall back to the generic command below
   }
   // fall back to the editor-agnostic command
-  if (expectedPrivateNoteId) {
-    clearObjectReferences(await get_private_editor_note(expectedPrivateNoteId));
+  if (target) {
+    clearObjectReferences(await get_editor_note(target));
   }
   await joplin.commands.execute('replaceSelection', text);
 
@@ -701,8 +748,8 @@ export async function replace_selection(text: string, expectedPrivateNoteId?: st
     '\n\nGenerating auto-completion....'
   ];
   if (!phrases.includes(text)) {
-    const note = expectedPrivateNoteId
-      ? await get_private_editor_note(expectedPrivateNoteId)
+    const note = target
+      ? await get_editor_note(target)
       : await joplin.workspace.selectedNote();
     try {
       let newBody = note.body
@@ -711,8 +758,8 @@ export async function replace_selection(text: string, expectedPrivateNoteId?: st
       }
 
       await joplin.commands.execute('editor.setText', newBody);
-      if (expectedPrivateNoteId) {
-        clearObjectReferences(await get_private_editor_note(expectedPrivateNoteId));
+      if (target) {
+        clearObjectReferences(await get_editor_note(target));
       }
       await joplin.data.put(['notes', note.id], null, { body: newBody });
     } finally {
