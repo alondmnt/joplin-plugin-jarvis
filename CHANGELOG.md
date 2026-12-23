@@ -1,18 +1,18 @@
 # [v0.15.2](https://github.com/alondmnt/joplin-plugin-jarvis/releases/tag/v0.15.2)
-*Unreleased*
+*Released on 2026-12-23*
 
-- improved: **Chat with your notes** works again in shared and published notes. Jarvis asks before writing the first response because anyone with access could see information from private notes
+- improved: **Chat with your notes** asks for confirmation before writing to a shared or published note because anyone with access could see information from private notes
   - you can continue the conversation without another prompt until you switch notes or restart Joplin
   - **Preview chat notes context** works without confirmation and leaves the note unchanged
 - improved: the **chat panel** asks once per conversation and destination when saving to a shared notebook or updating a shared or published note. Later saves update the same note even if you select another one
   - moving the note or changing its sharing status clears confirmation in both the editor and the chat panel
 
-**Full Changelog**: https://github.com/alondmnt/joplin-plugin-jarvis/compare/v0.15.1...v0.15.2
+**Full Changelog**: https://github.com/alondmnt/joplin-plugin-jarvis/compare/v0.15.0...v0.15.2
 
 ---
 
 # [v0.15.1](https://github.com/alondmnt/joplin-plugin-jarvis/releases/tag/v0.15.1)
-*Released on 2026-12-22*
+*Released on 2026-12-22 (GitHub only)*
 
 - fixed: **chat with your notes** could write answers based on private notes into a shared note. In the editor, both chat and preview now require a private note in a private notebook. The **chat panel** also checks the note and its parent notebooks before saving or updating a chat
   - Joplin's **Also publish linked notes** can make a note public without marking it as shared. Jarvis can't detect this, so check where you save your chats

@@ -1,10 +1,8 @@
 export const RELEASE_NOTES = {
   version: 'v0.15.2',
   notes: `v0.15.2:
-- improved: Chat with your notes works again in shared and published notes. Confirmation lasts until you switch notes or restart Joplin. Preview needs no confirmation
-- improved: the chat panel asks once per conversation and destination when saving to a shared notebook or updating a shared or published note
-
-v0.15.1:
+- improved: Chat with your notes asks for confirmation in shared and published notes, since responses may include information from private notes. Confirmation lasts until you switch notes or restart Joplin. Preview needs no confirmation
+- improved: the chat panel asks once per conversation and destination before saving to a shared notebook or updating a shared or published note
 - fixed: excluded or deleted notes could crowd other results out of Related Notes
 
 v0.15.0:
